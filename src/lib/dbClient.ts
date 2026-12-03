@@ -16,6 +16,21 @@ export function getAuthHeaders(): Record<string, string> {
     const candToken = candRaw ? (JSON.parse(candRaw) as any)?.token : null;
     if (empToken) headers["Authorization"] = `Bearer ${empToken}`;
     if (candToken) headers["x-candidate-token"] = String(candToken);
+
+    if (typeof localStorage !== "undefined") {
+      let empId: string | null = null;
+      const empUserRaw = localStorage.getItem("emp_user");
+      if (empUserRaw) {
+        try {
+          const u = JSON.parse(empUserRaw);
+          empId = u?.public_id || u?.publicId || u?.employer_public_id || u?.employerId || u?.id || null;
+        } catch {}
+      }
+      if (!empId) {
+        empId = localStorage.getItem("current_employer_id") || localStorage.getItem("employer_public_id");
+      }
+      if (empId) headers["x-employer-id"] = String(empId);
+    }
   } catch {}
   return headers;
 }

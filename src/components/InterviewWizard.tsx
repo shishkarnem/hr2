@@ -29,7 +29,7 @@ import {
   Shuffle,
 } from "lucide-react";
 import { dbClient } from "@/lib/dbClient";
-import { resolveActiveEmployerId } from "@/lib/actorSession";
+import { resolveActiveEmployerId, resolveBlockAntiAiFlag } from "@/lib/actorSession";
 import { packTierPrice, formatRR } from "@/lib/rr";
 import { LoadingPhrase } from "@/components/LoadingPhrase";
 import { useAIWait } from "@/components/AIWaitProvider";
@@ -690,12 +690,7 @@ export default function InterviewWizard({
         if (typeof settings === "string") {
           try { settings = JSON.parse(settings); } catch { settings = {}; }
         }
-        return Boolean(
-          row?.anti_ai_enabled ||
-            pl?.anti_ai_enabled ||
-            settings?.anti_ai_enabled ||
-            /Защита от нейросетей/i.test(loadedWishes[k] || "")
-        );
+        return resolveBlockAntiAiFlag(row, pl, settings, loadedWishes[k]);
       };
       setAntiAi({
         resume: resolveAntiAi("resume"),
@@ -754,11 +749,13 @@ export default function InterviewWizard({
         .eq("kind", k)
         .maybeSingle();
       if (existing?.id) {
-        await (dbClient as any).from("interview_blocks").update(rowData).eq("id", existing.id);
+        const { error: updErr } = await (dbClient as any).from("interview_blocks").update(rowData).eq("id", existing.id);
+        if (updErr) throw updErr;
       } else {
-        await (dbClient as any)
+        const { error: insErr } = await (dbClient as any)
           .from("interview_blocks")
           .insert({ project_id: projectId, kind: k, ...rowData });
+        if (insErr) throw insErr;
       }
       const label = KINDS.find((x) => x.key === k)?.saveLabel || `Блок (${k})`;
       addAuditEvent("success", label, `${label} успешно выполнено`);

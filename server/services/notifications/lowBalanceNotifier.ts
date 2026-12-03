@@ -43,30 +43,19 @@ async function hasRecentThresholdAlert(
   }
 }
 
-async function sendDirectEmployerTelegramTargets(
+async function sendDirectEmployerRichTargets(
   emp: any,
   cfg: any,
-  text: string,
-  button: { text: string; url: string }
+  payloadBuilder: () => Promise<import("../telegramRich/core/types").RichMessagePayload> | import("../telegramRich/core/types").RichMessagePayload
 ) {
-  const { parseTelegramTargetsList, sendTelegramMessage } = await import("../telegram");
-  const targets = Array.from(
-    new Set([
-      ...parseTelegramTargetsList(
-        [emp.telegram_chat_id, cfg.telegram_user_ids, cfg.telegram_group_ids].filter(Boolean).join(","),
-        "numeric"
-      ),
-      ...parseTelegramTargetsList(cfg.telegram_channel_ids, "channel"),
-    ])
-  );
+  const { collectTelegramTargetsFromConfig } = await import("../telegram");
+  const { sendTelegramRichMessage } = await import("../telegramRich");
+  const targets = collectTelegramTargetsFromConfig(cfg, emp.telegram_chat_id);
+  if (targets.length === 0) return;
+  const payload = await payloadBuilder();
   for (const chatId of targets) {
     try {
-      await sendTelegramMessage({
-        chatId,
-        text,
-        parseMode: "HTML",
-        button,
-      });
+      await sendTelegramRichMessage({ chatId, payload });
     } catch {}
   }
 }
@@ -99,6 +88,10 @@ export async function checkEmployerLowBalanceRR(
     const link = empPub ? `/emp${empPub}/tariff` : "/emp";
     const roundedBal = Math.round(currentBal);
 
+    const financeRows = [
+      { label: "Текущий баланс", from: `${roundedBal} RR`, to: `Порог ${threshold} RR`, delta: "Пополните счёт" },
+    ];
+
     const dispatched = await dispatchUserNotification(db, {
       ownerType: "employer",
       ownerIds: [String(emp.id), String(emp.public_id || ""), String(emp.user_id || "")].filter(Boolean),
@@ -107,15 +100,24 @@ export async function checkEmployerLowBalanceRR(
       title: `Низкий баланс RR: ${roundedBal} RR`,
       body: `На вашем балансе осталось ${roundedBal} RR — ниже установленного порога ${threshold} RR.`,
       link,
-      meta: { balance: roundedBal, threshold },
+      meta: { balance: roundedBal, threshold, finance_rows: financeRows, button_text: "Пополнить баланс" },
+      pushActions: [{ action: "topup", title: "Пополнить баланс", url: link }],
     });
 
     if (isChannelEnabledForEvent(dispatched.config, "low_balance_rr", "telegram")) {
-      await sendDirectEmployerTelegramTargets(
-        emp,
-        dispatched.config,
-        `💳 <b>Низкий баланс RR</b>\nОстаток на счёте: <b>${roundedBal} RR</b>\nУстановленный порог: <b>${threshold} RR</b>\n\nПополните баланс, чтобы сервисы ИИ-рекрутинга работали без остановок.`,
-        { text: "💳 Пополнить баланс", url: link }
+      const { buildLowBalanceOrLimitRichPayload } = await import("../telegramRich");
+      await sendDirectEmployerRichTargets(emp, dispatched.config, () =>
+        buildLowBalanceOrLimitRichPayload({
+          kind: "low_balance_rr",
+          title: "Низкий баланс RR",
+          rows: [
+            ["Текущий остаток", `${roundedBal} RR`],
+            ["Установленный порог", `${threshold} RR`],
+          ],
+          description: "Пополните баланс, чтобы сервисы ИИ-рекрутинга работали без остановок.",
+          buttonText: "💳 Пополнить баланс",
+          buttonUrl: link,
+        })
       );
     }
   } catch (err: any) {
@@ -152,6 +154,11 @@ export async function checkEmployerLowGeneralLimits(
     const empPub = String(emp.public_id || emp.id || "").replace(/^emp-?/i, "");
     const link = empPub ? `/emp${empPub}/tariff` : "/emp";
 
+    const financeRows = [
+      { label: "Интервью в пуле", from: `${intCredits} шт.`, to: `Порог ${threshold}`, delta: "Пополните лимит" },
+      { label: "Обучения в пуле", from: `${trainCredits} шт.`, to: `Итого ${totalCredits}`, delta: "Общий пул" },
+    ];
+
     const dispatched = await dispatchUserNotification(db, {
       ownerType: "employer",
       ownerIds: [String(emp.id), String(emp.public_id || ""), String(emp.user_id || "")].filter(Boolean),
@@ -160,15 +167,33 @@ export async function checkEmployerLowGeneralLimits(
       title: `Мало общих лимитов: ${totalCredits} шт.`,
       body: `В общем пуле осталось ${totalCredits} шт. (Интервью: ${intCredits}, Обучения: ${trainCredits}) при пороге ${threshold} шт.`,
       link,
-      meta: { interview_credits: intCredits, training_credits: trainCredits, total: totalCredits, threshold },
+      meta: {
+        interview_credits: intCredits,
+        training_credits: trainCredits,
+        total: totalCredits,
+        threshold,
+        finance_rows: financeRows,
+        button_text: "Пополнить лимиты",
+      },
+      pushActions: [{ action: "topup_limits", title: "Пополнить лимиты", url: link }],
     });
 
     if (isChannelEnabledForEvent(dispatched.config, "low_general_limits", "telegram")) {
-      await sendDirectEmployerTelegramTargets(
-        emp,
-        dispatched.config,
-        `📉 <b>Заканчиваются общие лимиты кабинета</b>\nОстаток в общем пуле: <b>${totalCredits} шт.</b> (Интервью: ${intCredits}, Обучения: ${trainCredits})\nУстановленный порог: <b>${threshold} шт.</b>`,
-        { text: "📊 Пополнить лимиты", url: link }
+      const { buildLowBalanceOrLimitRichPayload } = await import("../telegramRich");
+      await sendDirectEmployerRichTargets(emp, dispatched.config, () =>
+        buildLowBalanceOrLimitRichPayload({
+          kind: "low_general_limits",
+          title: "Заканчиваются общие лимиты кабинета",
+          rows: [
+            ["Осталось в общем пуле", `${totalCredits} шт.`],
+            ["Лимиты интервью", `${intCredits} шт.`],
+            ["Лимиты обучения", `${trainCredits} шт.`],
+            ["Установленный порог", `${threshold} шт.`],
+          ],
+          description: "Докупите лимиты в кабинете, чтобы не прерывать потоки интервью и обучения.",
+          buttonText: "📊 Пополнить лимиты",
+          buttonUrl: link,
+        })
       );
     }
   } catch (err: any) {
@@ -180,13 +205,14 @@ export async function checkVacancyLowLimits(
   db: PgDBWrapper,
   projectId: string | number,
   fallbackEmpId?: string,
-  prevRem?: number
+  prevRem?: number,
+  originDomain?: string | null
 ) {
   try {
     if (!projectId) return;
     const proj = await db.get(
-      `SELECT id, public_id, employer_id, responsible_employer_id, responsible_employer_ids, company_id, role_name,
-              interview_limit, max_interviews, interview_used, training_limit, max_trainings, training_used
+      `SELECT id, public_id, slug, employer_id, responsible_employer_id, responsible_employer_ids, company_id, role_name,
+              interview_limit, max_interviews, interview_used, training_limit, max_trainings, training_used, notifications_config
        FROM projects
        WHERE id = ? OR CAST(public_id AS TEXT) = ?
        LIMIT 1`,
@@ -208,11 +234,36 @@ export async function checkVacancyLowLimits(
     const responsibles = await resolveVacancyResponsibleEmployers(db, proj, fallbackEmpId);
     if (responsibles.length === 0) return;
 
-    const { parseNotificationsConfig, dispatchUserNotification } = await import("../push/pushService");
-    const roleName = String(proj.role_name || "Вакансия");
+    const { resolveCompanyAndVacancyLinks, buildLowBalanceOrLimitRichPayload, sendVacancyTelegramRichNotification } =
+      await import("../telegramRich");
+    const links = await resolveCompanyAndVacancyLinks(db, { projectId: proj.id, projRow: proj, originDomain });
+
+    const {
+      parseNotificationsConfig,
+      parseVacancyNotificationsConfig,
+      isVacancyChannelEnabledForEvent,
+      dispatchUserNotification,
+    } = await import("../push/pushService");
+    const primaryProfileCfg = responsibles[0]?.empRow
+      ? parseNotificationsConfig(responsibles[0].empRow.notifications_config, "employer")
+      : null;
+    const vacCfg = parseVacancyNotificationsConfig(proj.notifications_config, primaryProfileCfg);
+    const vacancyOverrides = vacCfg.custom_enabled
+      ? {
+          bell: isVacancyChannelEnabledForEvent(vacCfg, "low_vacancy_limits", "bell"),
+          push: isVacancyChannelEnabledForEvent(vacCfg, "low_vacancy_limits", "push"),
+        }
+      : undefined;
+
+    const roleName = links.vacancyName || String(proj.role_name || "Вакансия");
     let anyTriggeredTelegram = false;
     let firstTriggerThreshold = 10;
     let primaryLink = "/emp";
+
+    const financeRows = [
+      { label: "Интервью по вакансии", from: `${iUsed} исп.`, to: iLimit > 0 ? `${remI} ост.` : "Без лимита", delta: `${iLimit}` },
+      { label: "Обучения по вакансии", from: `${tUsed} исп.`, to: tLimit > 0 ? `${remT} ост.` : "Без лимита", delta: `${tLimit}` },
+    ];
 
     for (const resp of responsibles) {
       const emp = resp.empRow;
@@ -238,24 +289,55 @@ export async function checkVacancyLowLimits(
         eventKey: "low_vacancy_limits",
         kind: "low_vacancy_limits",
         title: `Мало лимитов по вакансии «${roleName}»: ${totalRem} шт.`,
-        body: `Осталось ${totalRem} шт. (Интервью: ${iLimit > 0 ? remI : "—"}, Обучения: ${tLimit > 0 ? remT : "—"}) при пороге ${threshold} шт.`,
+        body: `Компания «${links.companyName}», вакансия «${roleName}». Осталось ${totalRem} шт. (Интервью: ${
+          iLimit > 0 ? remI : "—"
+        }, Обучения: ${tLimit > 0 ? remT : "—"}) при пороге ${threshold} шт.`,
         link,
-        meta: { project_id: proj.id, rem_interview: remI, rem_training: remT, total: totalRem, threshold },
+        meta: {
+          project_id: proj.id,
+          rem_interview: remI,
+          rem_training: remT,
+          total: totalRem,
+          threshold,
+          company_name: links.companyName,
+          company_url: links.companyUrl,
+          vacancy_name: links.vacancyName,
+          vacancy_url: links.vacancyUrl,
+          finance_rows: financeRows,
+          button_text: "Добавить лимиты вакансии",
+        },
+        pushActions: [
+          { action: "add_limits", title: "Добавить лимиты", url: link },
+          { action: "open_vacancy", title: "Вакансия", url: links.vacancyUrl },
+        ],
+        channelOverrides: vacancyOverrides,
       });
       anyTriggeredTelegram = true;
     }
 
     if (anyTriggeredTelegram) {
-      const { sendVacancyTelegramNotification } = await import("../telegram");
       const hourBucket = Math.floor(Date.now() / (3600 * 1000));
-      await sendVacancyTelegramNotification(
+      await sendVacancyTelegramRichNotification(
         db,
         String(proj.id),
-        `⚠️ <b>Заканчиваются лимиты по вакансии</b>\n💼 Вакансия: ${roleName}\n📉 Осталось: <b>${totalRem} шт.</b> (Интервью: ${iLimit > 0 ? remI : "без лимита"}, Обучения: ${tLimit > 0 ? remT : "без лимита"})\n🎯 Порог: <b>${firstTriggerThreshold} шт.</b>`,
+        () =>
+          buildLowBalanceOrLimitRichPayload({
+            kind: "low_vacancy_limits",
+            title: "Заканчиваются лимиты по вакансии",
+            links,
+            rows: [
+              ["Осталось всего", `${totalRem} шт.`],
+              ["Интервью (остаток)", iLimit > 0 ? `${remI} шт.` : "Без лимита"],
+              ["Обучения (остаток)", tLimit > 0 ? `${remT} шт.` : "Без лимита"],
+              ["Установленный порог", `${firstTriggerThreshold} шт.`],
+            ],
+            description: "Распределите дополнительные лимиты на вакансию, чтобы новые кандидаты могли проходить отбор.",
+            buttonText: "📊 Добавить лимиты вакансии",
+            buttonUrl: primaryLink,
+          }),
         {
           eventKey: "low_vacancy_limits",
           dedupKey: `low_vac_${totalRem}_${hourBucket}`,
-          button: { text: "📊 Добавить лимиты вакансии", url: primaryLink },
         }
       );
     }

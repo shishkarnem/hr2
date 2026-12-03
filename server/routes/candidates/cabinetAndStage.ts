@@ -9,6 +9,9 @@ import {
   parseVacancyCandidateFieldsConfig,
 } from "../../../src/lib/candidateFields";
 import { isStageManual, pickMonotonicCrmStage } from "../../services/crmReconciler";
+import { extractRequestOriginUrl } from "../../services/telegram";
+import { rememberCandidateOriginDomain } from "../../services/telegramRich/core/landingLinks";
+import { sanitizeCandidateFeedbackPayload } from "../../aiHelpers/common";
 
 export const cabinetAndStageRouter = Router();
 
@@ -45,6 +48,11 @@ cabinetAndStageRouter.get(["/candidate/cabinet", "/candidates/cabinet"], async (
 
     if (!cand) {
       return res.status(404).json({ ok: false, error: "candidate_not_found" });
+    }
+
+    const originDomain = extractRequestOriginUrl(req);
+    if (originDomain) {
+      await rememberCandidateOriginDomain(db, cand, originDomain);
     }
 
     const requestedProjId = ((req.query.project_id || req.query.vacancy_id || req.query.vac || "") as string)
@@ -215,10 +223,10 @@ cabinetAndStageRouter.get(["/candidate/cabinet", "/candidates/cabinet"], async (
         roleplayPoints: scoreRow.roleplay_points != null ? Number(scoreRow.roleplay_points) : undefined,
         interviewScore: scoreRow.interview_score != null ? Number(scoreRow.interview_score) : undefined,
         assessmentSummary: scoreRow.assessment_summary || cand.notes || undefined,
-        resumeFeedback: scoreRow.candidate_resume_feedback || scoreRow.resume_feedback || undefined,
-        checklistFeedback: scoreRow.candidate_checklist_feedback || scoreRow.checklist_feedback || undefined,
-        situationsFeedback: scoreRow.candidate_situations_feedback || scoreRow.situations_feedback || undefined,
-        overallFeedback: scoreRow.candidate_overall_feedback || undefined,
+        resumeFeedback: sanitizeCandidateFeedbackPayload(scoreRow.candidate_resume_feedback || scoreRow.resume_feedback) || undefined,
+        checklistFeedback: sanitizeCandidateFeedbackPayload(scoreRow.candidate_checklist_feedback || scoreRow.checklist_feedback) || undefined,
+        situationsFeedback: sanitizeCandidateFeedbackPayload(scoreRow.candidate_situations_feedback || scoreRow.situations_feedback) || undefined,
+        overallFeedback: sanitizeCandidateFeedbackPayload(scoreRow.candidate_overall_feedback) || undefined,
       };
     } else if (cand.data_json) {
       try {
@@ -564,6 +572,10 @@ cabinetAndStageRouter.post(["/candidate/stage", "/candidates/stage"], async (req
           [cleanCandId, candToken]
         );
       }
+      const stageOrigin = extractRequestOriginUrl(req);
+      if (stageOrigin && candRow) {
+        await rememberCandidateOriginDomain(db, candRow, stageOrigin);
+      }
     }
 
     return res.json({ ok: true, stage: _stage, data: _stage });
@@ -677,6 +689,10 @@ cabinetAndStageRouter.post(["/candidate/profile", "/candidates/profile"], async 
       custom_fields: nextCust,
     };
     await saveCandidateToProTalkDB(db, updatedCandObj);
+    const profOrigin = extractRequestOriginUrl(req);
+    if (profOrigin) {
+      await rememberCandidateOriginDomain(db, cand, profOrigin);
+    }
     if (updatedHash && updatedHash !== cand.password_hash) {
       await db.run(`UPDATE candidates SET password_hash = ? WHERE id = ?`, [updatedHash, cand.id]);
     }

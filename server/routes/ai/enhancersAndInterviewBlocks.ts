@@ -17,7 +17,12 @@ import {
   buildGenerateMoreCustomFieldsPromptSegment,
   parseVacancyCandidateFieldsConfig,
 } from "../../../src/lib/candidateFields";
-import { buildLlmMessagesFromPrompt, storeFailedAiJob } from "../../aiHelpers/common";
+import {
+  buildLlmMessagesFromPrompt,
+  parseAntiAiFlag,
+  resolveBlockAntiAiFlag,
+  storeFailedAiJob,
+} from "../../aiHelpers/common";
 import {
   computeTypeDistribution,
   extractRequestedQuestionCount,
@@ -414,7 +419,9 @@ export const handleGenerateInterviewResumeCriteria = async (req: Request, res: R
       if (existingBlk?.payload) existingPl = typeof existingBlk.payload === "string" ? JSON.parse(existingBlk.payload) : existingBlk.payload;
     } catch {}
     const effectiveWishes = String(wishes ?? existingPl.employer_wishes ?? "").trim();
-    const effectiveAntiAi = anti_ai_enabled !== undefined ? Boolean(anti_ai_enabled) : Boolean(existingBlk?.anti_ai_enabled || existingPl.anti_ai_enabled);
+    const effectiveAntiAi =
+      parseAntiAiFlag(anti_ai_enabled) ??
+      resolveBlockAntiAiFlag({ row: existingBlk, parsedPayload: existingPl, parsedSettings: existingBlk?.settings_json, wishes: effectiveWishes });
 
     const isProMax = Boolean(use_promax || req.body?.useProMax);
     const promptKey = isProMax ? "interview_resume_criteria_generate_promax" : "interview_resume_criteria_generate";
@@ -571,9 +578,9 @@ enhancersRouter.post(["/ai-list-interview-checklist", "/list-interview-checklist
       questions,
       shuffle: doShuffle,
       situations,
-      anti_ai_resume: Boolean(rowMap.resume?.anti_ai_enabled || blkMap.resume?.anti_ai_enabled),
-      anti_ai_checklist: Boolean(rowMap.checklist?.anti_ai_enabled || blkMap.checklist?.anti_ai_enabled),
-      anti_ai_situations: Boolean(rowMap.situations?.anti_ai_enabled || blkMap.situations?.anti_ai_enabled),
+      anti_ai_resume: resolveBlockAntiAiFlag({ row: rowMap.resume, parsedPayload: blkMap.resume, parsedSettings: rowMap.resume?.settings_json }),
+      anti_ai_checklist: resolveBlockAntiAiFlag({ row: rowMap.checklist, parsedPayload: blkMap.checklist, parsedSettings: rowMap.checklist?.settings_json }),
+      anti_ai_situations: resolveBlockAntiAiFlag({ row: rowMap.situations, parsedPayload: blkMap.situations, parsedSettings: rowMap.situations?.settings_json }),
     });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || "Failed to list interview checklist" });
@@ -601,7 +608,9 @@ export const handleGenerateInterviewChecklist = async (req: Request, res: Respon
       if (existingBlk?.payload) existingPl = typeof existingBlk.payload === "string" ? JSON.parse(existingBlk.payload) : existingBlk.payload;
     } catch {}
     const effectiveWishes = String(wishes ?? existingPl.employer_wishes ?? "").trim();
-    const effectiveAntiAi = anti_ai_enabled !== undefined ? Boolean(anti_ai_enabled) : Boolean(existingBlk?.anti_ai_enabled || existingPl.anti_ai_enabled);
+    const effectiveAntiAi =
+      parseAntiAiFlag(anti_ai_enabled) ??
+      resolveBlockAntiAiFlag({ row: existingBlk, parsedPayload: existingPl, parsedSettings: existingBlk?.settings_json, wishes: effectiveWishes });
 
     const shuffleArrayLocal = <T,>(arr: T[]): T[] => {
       const copy = [...arr];
@@ -802,7 +811,9 @@ export const handleGenerateInterviewSituations = async (req: Request, res: Respo
       if (existingBlk?.payload) existingPl = typeof existingBlk.payload === "string" ? JSON.parse(existingBlk.payload) : existingBlk.payload;
     } catch {}
     const effectiveWishes = String(wishes ?? existingPl.employer_wishes ?? "").trim();
-    const effectiveAntiAi = anti_ai_enabled !== undefined ? Boolean(anti_ai_enabled) : Boolean(existingBlk?.anti_ai_enabled || existingPl.anti_ai_enabled);
+    const effectiveAntiAi =
+      parseAntiAiFlag(anti_ai_enabled) ??
+      resolveBlockAntiAiFlag({ row: existingBlk, parsedPayload: existingPl, parsedSettings: existingBlk?.settings_json, wishes: effectiveWishes });
 
     const roleName = proj.role_name || "Специалист";
     const companyName = proj.company_name || "Компания";

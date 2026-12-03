@@ -35,6 +35,10 @@ import { miscRouter } from "./server/routes/public";
 import filesRouter from "./server/routes/files";
 import { teamRouter } from "./server/routes/team";
 import { pushRouter } from "./server/routes/push/pushRoutes";
+import { ecosystemRouter } from "./server/routes/ecosystem/ecosystemRoutes";
+import { contractsRouter } from "./server/routes/contracts/contractsRoutes";
+import { onboardingRouter } from "./server/routes/onboarding/onboardingRoutes";
+import { attachContractCollabWebSocketServer } from "./server/services/contracts/contractCollabWs";
 import { sitePreviewRouter } from "./server/services/sitePreview/router";
 import {
   resolveStaticRoots,
@@ -76,6 +80,14 @@ async function startServer() {
     res.json({ status: "ok" });
   });
 
+  // Never allow browser/SW/proxy HTTP caching on API responses
+  app.use("/api", (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    next();
+  });
+
   // Mount API Express Routers
   app.use("/api/auth", authRouter);
   app.use("/api/admin", adminRouter);
@@ -90,6 +102,9 @@ async function startServer() {
   app.use("/api", miscRouter);
   app.use("/api", teamRouter);
   app.use("/api", pushRouter);
+  app.use("/api", ecosystemRouter);
+  app.use("/api", contractsRouter);
+  app.use("/api", onboardingRouter);
   app.use("/api", sitePreviewRouter);
   app.use(filesRouter);
 
@@ -841,6 +856,8 @@ async function startServer() {
       }
     })();
   });
+
+  attachContractCollabWebSocketServer(server);
 
   server.on("error", (err: any) => {
     console.error(`[Server] Failed to bind to ${HOST}:${PORT}:`, err.message);

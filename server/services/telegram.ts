@@ -18,18 +18,82 @@ export const PROXY_PRESETS = {
   direct: "https://api.telegram.org",
 };
 
-export function getPublicAppUrl(): string {
-  const raw = String(process.env.APP_URL || process.env.PUBLIC_APP_URL || "")
-    .trim()
-    .replace(/\/+$/, "");
-  if (!raw || /localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(raw)) {
-    return "https://hr-rr.ru";
+export function normalizeOriginUrl(raw?: string | null): string | null {
+  let s = String(raw || "").trim().replace(/\/+$/, "");
+  if (!s || /localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(s)) return null;
+  if (!/^https?:\/\//i.test(s)) {
+    if (/^[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?$/i.test(s)) {
+      s = `https://${s}`;
+    } else {
+      return null;
+    }
   }
-  return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const parsed = new URL(s);
+    if (!parsed.hostname || /localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(parsed.hostname)) {
+      return null;
+    }
+    return parsed.origin.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
 }
 
-export function resolveTelegramButtonUrl(rawUrl?: string | null): string {
-  const base = getPublicAppUrl();
+export function extractRequestOriginUrl(req?: any): string | null {
+  if (!req) return null;
+  const h = req.headers || {};
+  const b = req.body || {};
+  const headerOrigin = h["x-origin-domain"] || b.origin_domain || b.originDomain;
+  const n0 = normalizeOriginUrl(typeof headerOrigin === "string" ? headerOrigin : null);
+  if (n0) return n0;
+
+  const origin = normalizeOriginUrl(typeof h.origin === "string" ? h.origin : null);
+  if (origin) return origin;
+
+  const referer = normalizeOriginUrl(typeof h.referer === "string" ? h.referer : null);
+  if (referer) return referer;
+
+  const fwdHostRaw = typeof h["x-forwarded-host"] === "string" ? h["x-forwarded-host"].split(",")[0].trim() : "";
+  if (fwdHostRaw) {
+    const fwdProto = (typeof h["x-forwarded-proto"] === "string" ? h["x-forwarded-proto"].split(",")[0].trim() : "") || "https";
+    const nFwd = normalizeOriginUrl(`${fwdProto}://${fwdHostRaw}`);
+    if (nFwd) return nFwd;
+  }
+
+  const hostRaw = typeof req.get === "function" ? req.get("host") : h.host;
+  if (typeof hostRaw === "string" && hostRaw.trim()) {
+    const proto = (typeof h["x-forwarded-proto"] === "string" ? h["x-forwarded-proto"].split(",")[0].trim() : "") || req.protocol || "https";
+    const nHost = normalizeOriginUrl(`${proto}://${hostRaw.trim()}`);
+    if (nHost) return nHost;
+  }
+
+  return null;
+}
+
+export function getPublicAppUrl(preferredOrigin?: string | null): string {
+  const pref = normalizeOriginUrl(preferredOrigin);
+  if (pref) return pref;
+  const pub = normalizeOriginUrl(process.env.PUBLIC_APP_URL);
+  if (pub) return pub;
+  const app = normalizeOriginUrl(process.env.APP_URL);
+  if (app) return app;
+  return "https://hr-rr.ru";
+}
+
+export function buildEmployerCrmUrl(
+  empPubId?: string | number | null,
+  candPubId?: string | number | null,
+  originDomain?: string | null
+): string {
+  const cleanEmp = String(empPubId || "").replace(/^emp-?/i, "").trim();
+  const cleanCand = String(candPubId || "").trim();
+  const basePath = cleanEmp ? `/emp${cleanEmp}/crm` : "/emp/crm";
+  const pathWithCand = cleanCand ? `${basePath}?candidate=${encodeURIComponent(cleanCand)}` : basePath;
+  return `${getPublicAppUrl(originDomain)}${pathWithCand}`;
+}
+
+export function resolveTelegramButtonUrl(rawUrl?: string | null, preferredOrigin?: string | null): string {
+  const base = getPublicAppUrl(preferredOrigin);
   const u = String(rawUrl || "").trim();
   if (!u) return base;
   if (/^https?:\/\//i.test(u)) {
@@ -82,6 +146,38 @@ export function parseTelegramTargetsList(raw: any, kind: "numeric" | "channel" |
   }
   return out;
 }
+
+export function normalizeTelegramTargetKey(raw: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^(https?:\/\/)?(t\.me|telegram\.me)\//i.test(s)) {
+    const slug = s.replace(/^(https?:\/\/)?(t\.me|telegram\.me)\//i, "").split(/[/?#]/)[0].trim();
+    return slug ? `@${slug.toLowerCase()}` : "";
+  }
+  if (s.startsWith("@")) return s.toLowerCase();
+  return s;
+}
+
+export function collectTelegramTargetsFromConfig(cfg: any, fallbackPersonalChatId?: any): string[] {
+  const rawList = [
+    ...parseTelegramTargetsList(
+      [fallbackPersonalChatId, cfg?.telegram_user_ids].filter(Boolean).join(","),
+      "numeric"
+    ),
+    ...parseTelegramTargetsList(cfg?.telegram_group_ids, "any"),
+    ...parseTelegramTargetsList(cfg?.telegram_channel_ids, "channel"),
+  ];
+  const dedup = new Map<string, string>();
+  for (const item of rawList) {
+    const trimmed = String(item || "").trim();
+    const key = normalizeTelegramTargetKey(trimmed);
+    if (trimmed && key && !dedup.has(key)) {
+      dedup.set(key, trimmed);
+    }
+  }
+  return Array.from(dedup.values());
+}
+
 
 export async function getTelegramBotConfig(): Promise<TelegramBotConfig> {
   const defaultConfig: TelegramBotConfig = {
@@ -215,7 +311,12 @@ export async function sendTelegramMessage(
     return { ok: false, error: "Bot token is missing" };
   }
 
-  const payload: any = { chat_id: String(options.chatId), text: options.text };
+  const payload: any = {
+    chat_id: String(options.chatId),
+    text: options.text,
+    disable_web_page_preview: true,
+    link_preview_options: { is_disabled: true },
+  };
   if (options.parseMode) payload.parse_mode = options.parseMode;
 
   if (options.replyMarkup) {
@@ -300,16 +401,19 @@ export async function sendTelegramDocument(options: {
     ? "application/sql"
     : "application/json";
 
-  const replyMarkup = {
-    inline_keyboard: [
-      [
-        {
-          text: options.button?.text?.trim() || "🛠 Открыть админ-панель",
-          url: resolveTelegramButtonUrl(options.button?.url || "/admin"),
-        },
-      ],
-    ],
-  };
+  const replyMarkup =
+    options.button?.text?.trim() && options.button?.url
+      ? {
+          inline_keyboard: [
+            [
+              {
+                text: options.button.text.trim(),
+                url: resolveTelegramButtonUrl(options.button.url),
+              },
+            ],
+          ],
+        }
+      : null;
 
   const buildForm = () => {
     const fd = new FormData();
@@ -318,7 +422,9 @@ export async function sendTelegramDocument(options: {
       fd.append("caption", options.caption);
       fd.append("parse_mode", "HTML");
     }
-    fd.append("reply_markup", JSON.stringify(replyMarkup));
+    if (replyMarkup) {
+      fd.append("reply_markup", JSON.stringify(replyMarkup));
+    }
     fd.append("document", new Blob([new Uint8Array(options.fileBuffer)], { type: mime }), options.filename);
     return fd;
   };
@@ -383,25 +489,25 @@ export async function notifyLimitChangesToTelegram(
 ) {
   if (!emp || !changes || changes.length === 0) return;
   const empName = emp.name || emp.contact_name || emp.email || emp.contact_email || "Клиент";
-  const empPublicId = emp.public_id || emp.id || "—";
-  const empRouteId = String(empPublicId).replace(/^emp-?/i, "");
+  const empPublicId = String(emp.public_id || emp.id || "—");
+  const empRouteId = empPublicId.replace(/^emp-?/i, "");
   const noteStr = note || "Корректировка лимитов";
   const dateStr = new Date().toLocaleString("ru-RU");
 
-  const lines = changes.map((c) => `• <b>${c.label || c.field}:</b> ${c.to} (${c.delta >= 0 ? "+" : ""}${c.delta})`);
-  const messageText =
-    `<b>⚡ Изменение лимитов аккаунта</b>\n\n` +
-    `👤 <b>Аккаунт:</b> ${empName} (ID: <code>${empPublicId}</code>)\n\n` +
-    `📋 <b>Обновленные лимиты:</b>\n${lines.join("\n")}\n\n` +
-    `📝 <b>Примечание:</b> ${noteStr}\n` +
-    `🕒 <b>Дата:</b> ${dateStr}`;
+  const { buildLimitsChangeRichPayload, sendTelegramRichMessage } = await import("./telegramRich");
+  const { payload, financeRows } = buildLimitsChangeRichPayload({
+    empName,
+    empPublicId,
+    empRouteId,
+    changes,
+    note: noteStr,
+    dateStr,
+  });
 
   let tgEnabled = true;
   let bellEnabled = true;
   let pushEnabled = true;
-  let extraUserIds = "";
-  let extraGroupIds = "";
-  let extraChannelIds = "";
+  let targets: string[] = [];
 
   try {
     const { parseNotificationsConfig, isChannelEnabledForEvent, sendWebPushToOwner } = await import(
@@ -411,9 +517,7 @@ export async function notifyLimitChangesToTelegram(
     tgEnabled = isChannelEnabledForEvent(cfg, "balance_change", "telegram");
     bellEnabled = isChannelEnabledForEvent(cfg, "balance_change", "bell");
     pushEnabled = isChannelEnabledForEvent(cfg, "balance_change", "push");
-    extraUserIds = cfg.telegram_user_ids || "";
-    extraGroupIds = cfg.telegram_group_ids || "";
-    extraChannelIds = cfg.telegram_channel_ids || "";
+    targets = collectTelegramTargetsFromConfig(cfg, emp.telegram_chat_id);
 
     if (pushEnabled) {
       await sendWebPushToOwner(db, {
@@ -423,28 +527,17 @@ export async function notifyLimitChangesToTelegram(
         body: `${changes.map((c) => `${c.label || c.field} (${c.delta >= 0 ? "+" : ""}${c.delta})`).join(", ")}`,
         url: `/emp${empRouteId}/tariff`,
         tag: `emp-limits-${emp.id}`,
+        actions: [{ action: "open_tariff", title: "Баланс и тариф", url: `/emp${empRouteId}/tariff` }],
       });
     }
-  } catch {}
+  } catch {
+    targets = collectTelegramTargetsFromConfig(null, emp.telegram_chat_id);
+  }
 
   if (tgEnabled) {
-    const targets = Array.from(
-      new Set([
-        ...parseTelegramTargetsList([emp.telegram_chat_id, extraUserIds, extraGroupIds].filter(Boolean).join(","), "numeric"),
-        ...parseTelegramTargetsList(extraChannelIds, "channel"),
-      ])
-    );
     for (const chatId of targets) {
       try {
-        await sendTelegramMessage({
-          chatId,
-          text: messageText,
-          parseMode: "HTML",
-          button: {
-            text: "💰 Открыть баланс и тариф",
-            url: `/emp${empRouteId}/tariff`,
-          },
-        });
+        await sendTelegramRichMessage({ chatId, payload });
       } catch (e: any) {
         console.error(`[Telegram] Failed to send limits change notif to ${chatId}:`, e.message);
       }
@@ -457,13 +550,21 @@ export async function notifyLimitChangesToTelegram(
     await recordNotificationForAdmin(db, `⚡ Лимиты изменены: ${empName}`, notifBody, "limits", `/admin`, {
       employer_id: emp.id,
       changes,
+      finance_rows: financeRows,
     });
     if (bellEnabled) {
       const notifId = genId("notif");
       await db.run(
         `INSERT INTO notifications (id, user_id, user_role, kind, title, body, link, meta_json, created_at)
-         VALUES (?, ?, 'employer', 'limits', ?, ?, '/dashboard', ?, CURRENT_TIMESTAMP)`,
-        [notifId, emp.id, notifTitle, notifBody, JSON.stringify({ changes, note: noteStr })]
+         VALUES (?, ?, 'employer', 'limits', ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        [
+          notifId,
+          emp.id,
+          notifTitle,
+          notifBody,
+          `/emp${empRouteId}/tariff`,
+          JSON.stringify({ changes, note: noteStr, finance_rows: financeRows, button_text: "Открыть баланс и тариф" }),
+        ]
       );
     }
   } catch (e: any) {
@@ -479,55 +580,38 @@ export async function notifyProfileChangesToTelegram(
 ) {
   if (!emp || !changes || changes.length === 0) return;
   const empName = emp.name || emp.contact_name || emp.email || emp.contact_email || "Клиент";
-  const empPublicId = emp.public_id || emp.id || "—";
-  const empRouteId = String(empPublicId).replace(/^emp-?/i, "");
+  const empPublicId = String(emp.public_id || emp.id || "—");
+  const empRouteId = empPublicId.replace(/^emp-?/i, "");
   const noteStr = note || "Корректировка данных";
   const dateStr = new Date().toLocaleString("ru-RU");
 
-  const formatVal = (val: any) => {
-    if (val === null || val === undefined || val === "") return "—";
-    if (typeof val === "boolean") return val ? "Да" : "Нет";
-    if (typeof val === "object") return JSON.stringify(val);
-    return String(val);
-  };
-
-  const lines = changes.map((c) => `• <b>${c.label || c.field}:</b> ${formatVal(c.from)} → <b>${formatVal(c.to)}</b>`);
-  const messageText =
-    `<b>📝 Корректировка данных профиля</b>\n\n` +
-    `👤 <b>Клиент:</b> ${empName} (ID: <code>${empPublicId}</code>)\n\n` +
-    `📋 <b>Измененные данные:</b>\n${lines.join("\n")}\n\n` +
-    `📝 <b>Примечание:</b> ${noteStr}\n` +
-    `🕒 <b>Дата:</b> ${dateStr}`;
+  const { buildProfileChangeRichPayload, sendTelegramRichMessage } = await import("./telegramRich");
+  const { payload, changeRows } = buildProfileChangeRichPayload({
+    empName,
+    empPublicId,
+    empRouteId,
+    changes,
+    note: noteStr,
+    dateStr,
+  });
 
   let tgChannelEnabled = true;
   let bellChannelEnabled = true;
-  let extraUserIds = "";
-  let extraGroupIds = "";
+  let targets: string[] = [];
   try {
     const { parseNotificationsConfig } = await import("./push/pushService");
     const cfg = parseNotificationsConfig(emp.notifications_config, "employer");
     tgChannelEnabled = Boolean(cfg.channels.telegram);
     bellChannelEnabled = Boolean(cfg.channels.bell);
-    extraUserIds = cfg.telegram_user_ids || "";
-    extraGroupIds = cfg.telegram_group_ids || "";
-  } catch {}
+    targets = collectTelegramTargetsFromConfig(cfg, emp.telegram_chat_id);
+  } catch {
+    targets = collectTelegramTargetsFromConfig(null, emp.telegram_chat_id);
+  }
 
   if (tgChannelEnabled) {
-    const targets = parseTelegramTargetsList(
-      [emp.telegram_chat_id, extraUserIds, extraGroupIds].filter(Boolean).join(","),
-      "numeric"
-    );
     for (const chatId of targets) {
       try {
-        await sendTelegramMessage({
-          chatId,
-          text: messageText,
-          parseMode: "HTML",
-          button: {
-            text: "👤 Открыть профиль",
-            url: `/emp${empRouteId}/profile`,
-          },
-        });
+        await sendTelegramRichMessage({ chatId, payload });
       } catch (e: any) {
         console.error(`[Telegram] Failed to send profile change notif to ${chatId}:`, e.message);
       }
@@ -540,13 +624,21 @@ export async function notifyProfileChangesToTelegram(
     await recordNotificationForAdmin(db, `📝 Профиль обновлен: ${empName}`, notifBody, "profile", `/admin`, {
       employer_id: emp.id,
       changes,
+      finance_rows: changeRows,
     });
     if (bellChannelEnabled) {
       const notifId = genId("notif");
       await db.run(
         `INSERT INTO notifications (id, user_id, user_role, kind, title, body, link, meta_json, created_at)
-         VALUES (?, ?, 'employer', 'profile', ?, ?, '/profile', ?, CURRENT_TIMESTAMP)`,
-        [notifId, emp.id, notifTitle, notifBody, JSON.stringify({ changes, note: noteStr })]
+         VALUES (?, ?, 'employer', 'profile', ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        [
+          notifId,
+          emp.id,
+          notifTitle,
+          notifBody,
+          `/emp${empRouteId}/profile`,
+          JSON.stringify({ changes, note: noteStr, finance_rows: changeRows, button_text: "Открыть профиль" }),
+        ]
       );
     }
   } catch (e: any) {
@@ -563,10 +655,15 @@ export async function processPendingTransactionNotifications(db: ProTalkDbWrappe
   try {
     const cfg = await getTelegramBotConfig();
     const ADMIN_CHAT_ID = cfg.adminTelegramId || "169262990";
+    const {
+      buildTransactionAdminRichPayload,
+      buildTransactionEmployerRichPayload,
+      sendTelegramRichMessage,
+    } = await import("./telegramRich");
 
     const txs = await db.all(`
       SELECT
-        t.id, t.wallet_id, t.amount_rr, t.type, t.description, t.note, t.ref_table, t.ref_id, t.created_at,
+        t.id, t.wallet_id, t.amount_rr, t.amount_limits, t.type, t.type_limits, t.description, t.note, t.ref_table, t.ref_id, t.created_at,
         e.id as emp_db_id, e.name as emp_name, e.contact_name as emp_contact_name, e.public_id as emp_public_id,
         e.email as emp_email, e.contact_email as emp_contact_email, e.notifications_config as emp_notifications_config,
         e.telegram_chat_id as emp_telegram_chat_id, e.contact_telegram as emp_contact_telegram, e.telegram_username as emp_telegram_username
@@ -592,10 +689,13 @@ export async function processPendingTransactionNotifications(db: ProTalkDbWrappe
       if (!lockRes.lastID && lockRes.changes === 0) continue;
 
       const empName = tx.emp_name || tx.emp_contact_name || tx.emp_email || tx.emp_contact_email || "Пользователь";
-      const empId = tx.emp_public_id || tx.ref_id || "—";
-      const empRouteId = String(empId).replace(/^emp-?/i, "");
+      const empId = String(tx.emp_public_id || tx.ref_id || "—");
+      const empRouteId = empId.replace(/^emp-?/i, "");
       const amtNum = Number(tx.amount_rr || 0);
+      const amtLimits = Number(tx.amount_limits || 0);
       const amountStr = (amtNum > 0 ? "+" : "") + amtNum + " RR";
+      const limitsDeltaStr = amtLimits !== 0 ? `${amtLimits > 0 ? "+" : ""}${amtLimits} шт. (${tx.type_limits || "лимит"})` : undefined;
+      const dateStr = tx.created_at ? new Date(tx.created_at).toLocaleString("ru-RU") : new Date().toLocaleString("ru-RU");
 
       const rawType = String(tx.type || "").toLowerCase();
       const rawDesc = String(tx.description || tx.note || "").toLowerCase();
@@ -614,29 +714,24 @@ export async function processPendingTransactionNotifications(db: ProTalkDbWrappe
 
       let tgRes: any = null;
       if (isImportantForAdmin && !isAdminManualOrAi) {
-        const htmlMsg =
-          `<b>💳 Важное событие в системе!</b>\n\n` +
-          `<b>🆔 ID транзакции:</b> <code>${tx.id}</code>\n` +
-          `<b>👤 Пользователь:</b> ${empName} (ID: <code>${empId}</code>)\n` +
-          `<b>💰 Сумма:</b> <b>${amountStr}</b>\n` +
-          `<b>📊 Тип:</b> <code>${tx.type || "—"}</code>\n` +
-          `<b>📝 Описание:</b> ${tx.description || tx.note || "—"}\n` +
-          `<b>📌 Детали:</b> ${tx.note || "—"}\n` +
-          `<b>🕒 Дата:</b> ${tx.created_at || new Date().toISOString()}`;
-        tgRes = await sendTelegramMessage({
-          chatId: ADMIN_CHAT_ID,
-          text: htmlMsg,
-          parseMode: "HTML",
-          button: { text: "🛠 Открыть админ-панель", url: "/admin" },
+        const adminPayload = buildTransactionAdminRichPayload({
+          txId: String(tx.id),
+          empName,
+          empId,
+          amountStr,
+          limitsDeltaStr,
+          type: String(tx.type || "—"),
+          description: String(tx.description || tx.note || "—"),
+          note: String(tx.note || "—"),
+          dateStr,
         });
+        tgRes = await sendTelegramRichMessage({ chatId: ADMIN_CHAT_ID, payload: adminPayload });
       }
 
       let empTgEnabled = true;
       let empBellEnabled = true;
       let empPushEnabled = true;
-      let empExtraUsers = "";
-      let empExtraGroups = "";
-      let empExtraChannels = "";
+      let targets: string[] = [];
       try {
         const { parseNotificationsConfig, isChannelEnabledForEvent, sendWebPushToOwner } = await import(
           "./push/pushService"
@@ -645,9 +740,7 @@ export async function processPendingTransactionNotifications(db: ProTalkDbWrappe
         empTgEnabled = isChannelEnabledForEvent(empCfg, "balance_change", "telegram");
         empBellEnabled = isChannelEnabledForEvent(empCfg, "balance_change", "bell");
         empPushEnabled = isChannelEnabledForEvent(empCfg, "balance_change", "push");
-        empExtraUsers = empCfg.telegram_user_ids || "";
-        empExtraGroups = empCfg.telegram_group_ids || "";
-        empExtraChannels = empCfg.telegram_channel_ids || "";
+        targets = collectTelegramTargetsFromConfig(empCfg, tx.emp_telegram_chat_id);
 
         if (empPushEnabled && (tx.emp_db_id || tx.emp_public_id)) {
           await sendWebPushToOwner(db, {
@@ -657,39 +750,30 @@ export async function processPendingTransactionNotifications(db: ProTalkDbWrappe
             body: `Операция по счёту: ${amountStr}. ${tx.description || tx.note || ""}`.trim(),
             url: `/emp${empRouteId}/tariff`,
             tag: `emp-tx-${tx.id}`,
+            actions: [{ action: "open_tariff", title: "Баланс и тариф", url: `/emp${empRouteId}/tariff` }],
           });
         }
-      } catch {}
+      } catch {
+        targets = collectTelegramTargetsFromConfig(null, tx.emp_telegram_chat_id);
+      }
 
       let empTgRes: any = null;
       const sentEmpTargets: string[] = [];
 
       if (empTgEnabled) {
-        const targets = Array.from(
-          new Set([
-            ...parseTelegramTargetsList(
-              [tx.emp_telegram_chat_id, empExtraUsers, empExtraGroups].filter(Boolean).join(","),
-              "numeric"
-            ),
-            ...parseTelegramTargetsList(empExtraChannels, "channel"),
-          ])
-        );
-
         if (targets.length > 0) {
-          const empMsg =
-            `<b>💳 Изменение баланса на Робот Рекрутер</b>\n\n` +
-            `<b>💰 Операция:</b> <b>${amountStr}</b>\n` +
-            `<b>📊 Назначение:</b> ${tx.description || tx.note || "Изменение баланса по аккаунту"}\n` +
-            `<b>📌 Детали:</b> ${tx.note || "—"}\n` +
-            `<b>🕒 Дата:</b> ${tx.created_at || new Date().toISOString()}`;
+          const empPayload = buildTransactionEmployerRichPayload({
+            txId: String(tx.id),
+            empRouteId,
+            amountStr,
+            limitsDeltaStr,
+            description: String(tx.description || tx.note || "Изменение баланса по аккаунту"),
+            note: String(tx.note || ""),
+            dateStr,
+          });
 
           for (const empChatId of targets) {
-            const resOne = await sendTelegramMessage({
-              chatId: empChatId,
-              text: empMsg,
-              parseMode: "HTML",
-              button: { text: "💰 Открыть баланс и тариф", url: `/emp${empRouteId}/tariff` },
-            });
+            const resOne = await sendTelegramRichMessage({ chatId: empChatId, payload: empPayload });
             empTgRes = resOne;
             if (resOne.ok) sentEmpTargets.push(empChatId);
           }
@@ -729,6 +813,8 @@ export async function processPendingTransactionNotifications(db: ProTalkDbWrappe
           transaction_id: tx.id,
           employer_id: empId,
           amount_rr: tx.amount_rr,
+          amount_limits: amtLimits,
+          type_limits: tx.type_limits,
         });
       }
 
@@ -742,13 +828,23 @@ export async function processPendingTransactionNotifications(db: ProTalkDbWrappe
           if (!existingEmpNotif) {
             await db.run(
               `INSERT INTO notifications (id, user_id, user_role, kind, title, body, link, meta_json, created_at)
-               VALUES (?, ?, 'employer', 'transaction', ?, ?, '/dashboard/billing', ?, CURRENT_TIMESTAMP)`,
+               VALUES (?, ?, 'employer', 'transaction', ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
               [
                 genId("notif"),
                 String(empUserId),
                 `💳 Транзакция ${amountStr}`,
                 `Операция по вашему счёту: ${amountStr}. ${tx.description || tx.note || ""}`,
-                JSON.stringify({ transaction_id: tx.id, amount_rr: tx.amount_rr }),
+                `/emp${empRouteId}/tariff`,
+                JSON.stringify({
+                  transaction_id: tx.id,
+                  amount_rr: tx.amount_rr,
+                  amount_limits: amtLimits,
+                  type_limits: tx.type_limits,
+                  type: tx.type,
+                  description: tx.description,
+                  note: tx.note,
+                  button_text: "Открыть баланс и тариф",
+                }),
               ]
             );
           }
@@ -767,17 +863,6 @@ export async function processPendingTransactionNotifications(db: ProTalkDbWrappe
 }
 
 const memoryTelegramDedup = new Map<string, number>();
-
-function normalizeTelegramTargetKey(raw: string): string {
-  const s = String(raw || "").trim();
-  if (!s) return "";
-  if (/^(https?:\/\/)?t\.me\//i.test(s)) {
-    const slug = s.replace(/^(https?:\/\/)?t\.me\//i, "").split(/[/?#]/)[0].trim();
-    return slug ? `@${slug.toLowerCase()}` : "";
-  }
-  if (s.startsWith("@")) return s.toLowerCase();
-  return s;
-}
 
 async function claimTelegramDedupSlot(
   db: ProTalkDbWrapper,
@@ -845,7 +930,12 @@ export async function sendVacancyTelegramNotification(
     const { resolveVacancyResponsibleEmployers } = await import("./notifications/vacancyResponsiblesResolver");
     const responsibles = await resolveVacancyResponsibleEmployers(db, proj || { id: resolvedProjId });
 
-    const { parseNotificationsConfig, isChannelEnabledForEvent } = await import("./push/pushService");
+    const {
+      parseNotificationsConfig,
+      isChannelEnabledForEvent,
+      parseVacancyNotificationsConfig,
+      isVacancyChannelEnabledForEvent,
+    } = await import("./push/pushService");
 
     const primaryEmpPub = String(
       responsibles[0]?.public_id || responsibles[0]?.id || proj?.responsible_employer_id || proj?.employer_id || ""
@@ -855,8 +945,6 @@ export async function sendVacancyTelegramNotification(
       url: primaryEmpPub ? `/emp${primaryEmpPub}/crm` : "/emp",
     };
 
-    // Collect unique targets across all eligible responsibles (+ optional vacancy custom override)
-    // Key = normalizedChatId -> Value = raw chatId to send
     const targetMap = new Map<string, string>();
     const addTarget = (raw: string) => {
       const trimmed = String(raw || "").trim();
@@ -866,56 +954,31 @@ export async function sendVacancyTelegramNotification(
       }
     };
 
-    let customOverrideHandled = false;
-    if (proj?.notifications_config) {
-      try {
-        const notifCfg =
-          typeof proj.notifications_config === "string"
-            ? JSON.parse(proj.notifications_config)
-            : proj.notifications_config;
-        if (notifCfg && notifCfg.custom_enabled) {
-          if (options?.eventKey && notifCfg.events) {
-            const evKey = options.eventKey;
-            let allowed: boolean | undefined =
-              typeof notifCfg.events[evKey] === "boolean" ? notifCfg.events[evKey] : undefined;
-            if (allowed === undefined && (evKey === "interview_reject" || evKey === "interview_success")) {
-              if (typeof notifCfg.events.interview_passed === "boolean") allowed = notifCfg.events.interview_passed;
-            }
-            if (allowed === undefined && evKey === "certificate_ready") {
-              if (typeof notifCfg.events.test_passed === "boolean") allowed = notifCfg.events.test_passed;
-            }
-            if (allowed === false) {
-              return { sent: 0, targets: [] };
-            }
-          }
-          const customTargets = [
-            ...parseTelegramTargetsList(notifCfg.telegram_group_ids, "numeric"),
-            ...parseTelegramTargetsList(notifCfg.telegram_user_ids, "numeric"),
-            ...parseTelegramTargetsList(notifCfg.telegram_channel_ids, "channel"),
-          ];
-          if (customTargets.length > 0) {
-            for (const t of customTargets) addTarget(t);
-            customOverrideHandled = true;
-          }
-        }
-      } catch (e) {
-        console.warn("[Telegram] Error parsing vacancy notifications_config:", e);
+    const vacCfg = parseVacancyNotificationsConfig(proj?.notifications_config);
+    if (vacCfg.custom_enabled) {
+      if (options?.eventKey && !isVacancyChannelEnabledForEvent(vacCfg, options.eventKey, "telegram")) {
+        return { sent: 0, targets: [] };
       }
-    }
-
-    if (!customOverrideHandled) {
+      if (!vacCfg.channels.telegram) {
+        return { sent: 0, targets: [] };
+      }
+      const customTargets = collectTelegramTargetsFromConfig(vacCfg);
+      if (customTargets.length > 0) {
+        for (const t of customTargets) addTarget(t);
+      } else {
+        for (const resp of responsibles) {
+          const emp = resp.empRow;
+          const empCfg = parseNotificationsConfig(emp?.notifications_config, "employer");
+          for (const t of collectTelegramTargetsFromConfig(empCfg, emp?.telegram_chat_id)) addTarget(t);
+        }
+      }
+    } else {
       for (const resp of responsibles) {
         const emp = resp.empRow;
         const empCfg = parseNotificationsConfig(emp?.notifications_config, "employer");
         if (!empCfg.channels.telegram) continue;
         if (options?.eventKey && !isChannelEnabledForEvent(empCfg, options.eventKey, "telegram")) continue;
-
-        const numericTargets = parseTelegramTargetsList(
-          [emp?.telegram_chat_id, empCfg.telegram_user_ids, empCfg.telegram_group_ids].filter(Boolean).join(","),
-          "numeric"
-        );
-        const channelTargets = parseTelegramTargetsList(empCfg.telegram_channel_ids, "channel");
-        for (const t of [...numericTargets, ...channelTargets]) addTarget(t);
+        for (const t of collectTelegramTargetsFromConfig(empCfg, emp?.telegram_chat_id)) addTarget(t);
       }
     }
 

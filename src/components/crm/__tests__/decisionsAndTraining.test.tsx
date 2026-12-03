@@ -107,13 +107,54 @@ describe("CRM Decisions & Training Summary", () => {
 
     const generateBtn = await screen.findByRole("button", { name: /Сформировать итог/i });
     expect(generateBtn).toBeInTheDocument();
-    mockInvoke.mockResolvedValueOnce({ data: { ok: true }, error: null });
+    mockInvoke.mockResolvedValueOnce({
+      data: {
+        ok: true,
+        training_summary_score: 91,
+        training_summary_generated_at: "2026-11-26 09:15:05.125686+00",
+        training_employer_feedback: {
+          score: 91,
+          data_completeness: 100,
+          verdict: "Рекомендован к выходу на работу",
+          summary: "Итоговый вывод обновлён в реальном времени.",
+          completed_stages: ["Резюме", "Чек-лист", "Ситуации", "Профессия", "Продукт", "Система"],
+          missing_stages: [],
+          mastered_topics: ["Продажи B2B"],
+          weak_topics: [],
+        },
+      },
+      error: null,
+    });
+    const onSummaryGenerated = vi.fn();
+    rerender(
+      <CandidateTrainingTab
+        {...incompleteProps}
+        candidate={{ id: "cand-1", current_stage: "certified" }}
+        scores={{ resume_score: 80, checklist_score: 90, situations_score: 85, overall_score: 85 }}
+        stageProgress={[
+          { stage: "professional", passed_at: "2026-11-20T10:00:00Z" },
+          { stage: "product", passed_at: "2026-11-20T11:00:00Z" },
+          { stage: "system", passed_at: "2026-11-20T12:00:00Z" },
+        ]}
+        onSummaryGenerated={onSummaryGenerated}
+      />
+    );
     fireEvent.click(generateBtn);
     await waitFor(() => {
       expect(mockRunAiWait).toHaveBeenCalledTimes(1);
       expect(mockInvoke).toHaveBeenCalledWith("ai-evaluate-training-summary-v2", {
         body: { candidate_id: "cand-1" },
       });
+      expect(onSummaryGenerated).toHaveBeenCalledWith(
+        expect.objectContaining({
+          training_summary_score: 91,
+          training_summary_generated_at: "2026-11-26 09:15:05.125686+00",
+        })
+      );
+      expect(screen.getByTestId("emp-training-summary")).toBeInTheDocument();
+      expect(screen.getByText(/Итоговый вывод обновлён в реальном времени/i)).toBeInTheDocument();
+      expect(screen.getByText(/Сформирован:/i)).toBeInTheDocument();
+      expect(screen.getByText(/91\/100/)).toBeInTheDocument();
     });
   });
 

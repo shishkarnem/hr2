@@ -170,16 +170,115 @@ function ReviewCard({ r }: { r: Review }) {
   );
 }
 
-export function ReviewModal({ onClose, onSaved }: { onClose: () => void; onSaved?: () => void }) {
+export interface ReviewModalProps {
+  onClose: () => void;
+  onSaved?: () => void;
+  onSubmitted?: (result: { id?: string; ai_reply?: string | null }) => void;
+  initialFirstName?: string;
+  initialLastName?: string;
+  userId?: string;
+  activeTheme?: any;
+  showSuccessStep?: boolean;
+}
+
+function hexToRgbaSafe(hex: string, opacityPercent: number = 100): string {
+  if (!hex) return `rgba(255, 255, 255, ${opacityPercent / 100})`;
+  if (hex.startsWith("rgba")) return hex;
+  if (hex.startsWith("rgb")) {
+    return hex.replace("rgb", "rgba").replace(")", `, ${opacityPercent / 100})`);
+  }
+  let c = hex.replace("#", "");
+  if (c.length === 3) c = c.split("").map((x) => x + x).join("");
+  const num = parseInt(c, 16);
+  if (isNaN(num)) return hex;
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, opacityPercent / 100))})`;
+}
+
+export function ReviewModal({
+  onClose,
+  onSaved,
+  onSubmitted,
+  initialFirstName = "",
+  initialLastName = "",
+  userId,
+  activeTheme,
+  showSuccessStep = false,
+}: ReviewModalProps) {
   const { run: aiWaitRun } = useAIWait();
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
+  const [firstName, setFirstName] = useState(initialFirstName);
+  const [lastName, setLastName] = useState(initialLastName);
   const [content, setContent] = useState("");
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [publishedResult, setPublishedResult] = useState<{ id?: string; ai_reply?: string | null } | null>(null);
 
   // User ID format demo{id}_RRfeed
   const [demoUserId] = useState(() => `demo${Math.floor(100000 + Math.random() * 900000)}`);
+
+  const containerStyle: React.CSSProperties | undefined = activeTheme
+    ? {
+        backgroundColor: "transparent",
+        backdropFilter: `blur(${activeTheme.glassBlurPx ?? 24}px)`,
+        WebkitBackdropFilter: `blur(${activeTheme.glassBlurPx ?? 24}px)`,
+        borderColor: activeTheme.containerBorderColor
+          ? hexToRgbaSafe(activeTheme.containerBorderColor, activeTheme.containerBorderOpacity ?? 25)
+          : "rgba(255, 255, 255, 0.25)",
+        borderWidth: `${activeTheme.containerBorderWidth ?? 1}px`,
+        borderRadius:
+          activeTheme.containerBorderRadius != null ? `${activeTheme.containerBorderRadius}px` : "24px",
+        fontFamily: activeTheme.fontFamily || undefined,
+      }
+    : undefined;
+
+  const headingStyle: React.CSSProperties | undefined = activeTheme
+    ? activeTheme.headingsColorMode === "gradient-gold"
+      ? {
+          fontFamily: activeTheme.fontFamily || undefined,
+          backgroundImage: "linear-gradient(to right, #F5E296, #D4AF37, #AA771C)",
+          WebkitBackgroundClip: "text",
+          backgroundClip: "text",
+          WebkitTextFillColor: "transparent",
+          color: "transparent",
+        }
+      : activeTheme.headingsColorMode === "gradient-silver"
+      ? {
+          fontFamily: activeTheme.fontFamily || undefined,
+          backgroundImage: "linear-gradient(to right, #FFFFFF, #E2E8F0, #94A3B8)",
+          WebkitBackgroundClip: "text",
+          backgroundClip: "text",
+          WebkitTextFillColor: "transparent",
+          color: "transparent",
+        }
+      : {
+          fontFamily: activeTheme.fontFamily || undefined,
+          color: activeTheme.headingsSolidColor || "#FFFFFF",
+          WebkitTextFillColor: activeTheme.headingsSolidColor || "#FFFFFF",
+        }
+    : undefined;
+
+  const btnStyle: React.CSSProperties | undefined = activeTheme
+    ? {
+        backgroundColor: hexToRgbaSafe(
+          activeTheme.btnActiveBgColor || "#E7C768",
+          activeTheme.btnActiveOpacity ?? 100
+        ),
+        color: activeTheme.btnActiveTextColor || "#17344F",
+        borderColor: activeTheme.btnBorderColor
+          ? hexToRgbaSafe(activeTheme.btnBorderColor, activeTheme.btnBorderOpacity ?? 25)
+          : "rgba(255, 255, 255, 0.25)",
+        borderWidth: `${activeTheme.btnBorderWidth ?? 1}px`,
+        borderRadius:
+          activeTheme.btnBorderRadius === 999
+            ? "9999px"
+            : activeTheme.btnBorderRadius != null
+            ? `${activeTheme.btnBorderRadius}px`
+            : "16px",
+        fontFamily: activeTheme.fontFamily || undefined,
+      }
+    : undefined;
 
   const submit = async () => {
     setErr(null);
@@ -190,6 +289,7 @@ export function ReviewModal({ onClose, onSaved }: { onClose: () => void; onSaved
     try {
       const resData = await aiWaitRun({
         title: "Проверка отзыва",
+        theme: activeTheme,
         task: async (attemptCount) => {
           const useProMax = attemptCount > 0;
           const res = await fetch("/api/reviews", {
@@ -200,8 +300,9 @@ export function ReviewModal({ onClose, onSaved }: { onClose: () => void; onSaved
               last_name: ln,
               content: c,
               audio_url: audioUrl,
-              demo_user_id: demoUserId,
-              use_promax: useProMax
+              demo_user_id: userId || demoUserId,
+              user_id: userId || undefined,
+              use_promax: useProMax,
             }),
           });
 
@@ -221,6 +322,11 @@ export function ReviewModal({ onClose, onSaved }: { onClose: () => void; onSaved
         }
 
         if (resData.success && resData.approved !== false) {
+          onSubmitted?.({ id: resData.id, ai_reply: resData.ai_reply || null });
+          if (showSuccessStep) {
+            setPublishedResult({ id: resData.id, ai_reply: resData.ai_reply || null });
+            return;
+          }
           if (onSaved) onSaved();
           else onClose();
         }
@@ -231,11 +337,19 @@ export function ReviewModal({ onClose, onSaved }: { onClose: () => void; onSaved
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-transparent" onClick={onClose}>
-      <div className="bg-transparent backdrop-blur-2xl border border-white/20 text-white rounded-3xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-4 shadow-2xl relative text-left animate-in fade-in zoom-in duration-200" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="fixed inset-0 z-[2500] flex items-center justify-center p-4 bg-transparent backdrop-blur-md"
+      onClick={onClose}
+    >
+      <div
+        className="bg-transparent backdrop-blur-2xl border border-white/20 text-white rounded-3xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-4 shadow-2xl relative text-left animate-in fade-in zoom-in duration-200"
+        style={containerStyle}
+        onClick={(e) => e.stopPropagation()}
+      >
         <button
+          type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 hover:bg-white/10 p-2 rounded-full text-slate-300 hover:text-white transition cursor-pointer"
+          className="absolute top-4 right-4 hover:border-[#E7C768] border border-transparent p-2 rounded-full text-slate-200 hover:text-white transition cursor-pointer"
           title="Закрыть"
         >
           <X className="w-5 h-5" />
@@ -243,73 +357,125 @@ export function ReviewModal({ onClose, onSaved }: { onClose: () => void; onSaved
 
         <div className="text-center flex flex-col items-center gap-1.5 pb-2 border-b border-white/10">
           <Mascot state="greeting" size="sm" />
-          <h3 className="text-xl md:text-2xl font-bold bg-gradient-to-r from-[#F4EE8E] via-[#E7C768] to-[#D99E41] bg-clip-text text-transparent tracking-tight">
-            Оставить отзыв
+          <h3
+            className={
+              activeTheme
+                ? "text-xl md:text-2xl font-bold tracking-tight"
+                : "text-xl md:text-2xl font-bold bg-gradient-to-r from-[#F4EE8E] via-[#E7C768] to-[#D99E41] bg-clip-text text-transparent tracking-tight"
+            }
+            style={headingStyle}
+          >
+            {publishedResult ? "Спасибо за ваш отзыв!" : "Оставить отзыв"}
           </h3>
           <p className="text-sm text-slate-200">
-            Поделитесь мнением о работе сервиса «Робот Рекрутер»
+            {publishedResult
+              ? "Ваш отзыв успешно опубликован в стандартной системе отзывов «Робота Рекрутера»."
+              : "Поделитесь мнением о работе сервиса «Робот Рекрутер»"}
           </p>
         </div>
 
-        <div className="space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <label className="block">
-              <span className="text-sm text-slate-200 font-bold">Имя</span>
-              <div className="mt-1 flex items-center gap-2 bg-transparent border border-white/20 rounded-xl px-3 py-2.5">
-                <User className="w-4 h-4 text-slate-300" />
-                <input
-                  type="text"
-                  value={firstName}
-                  onChange={(e) => setFirstName(e.target.value.slice(0, 50))}
-                  placeholder="Иван"
-                  className="bg-transparent outline-none w-full text-sm text-white placeholder:text-slate-400"
-                />
+        {publishedResult ? (
+          <div className="space-y-4">
+            {publishedResult.ai_reply && (
+              <div className="rounded-2xl bg-transparent border border-[#E7C768]/50 p-4 space-y-1.5 backdrop-blur-xl">
+                <div
+                  className="text-sm font-bold inline-flex items-center gap-1.5 bg-gradient-to-r from-[#F4EE8E] via-[#E7C768] to-[#D99E41] bg-clip-text text-transparent"
+                  style={headingStyle}
+                >
+                  <Sparkles className="w-4 h-4 text-[#E7C768]" />
+                  <span>Ответ ИИ Робота Рекрутера</span>
+                </div>
+                <p className="text-sm text-white/95 leading-relaxed whitespace-pre-wrap">
+                  {publishedResult.ai_reply}
+                </p>
               </div>
-            </label>
-            <label className="block">
-              <span className="text-sm text-slate-200 font-bold">Фамилия</span>
-              <div className="mt-1 flex items-center gap-2 bg-transparent border border-white/20 rounded-xl px-3 py-2.5">
-                <User className="w-4 h-4 text-slate-300" />
-                <input
-                  type="text"
-                  value={lastName}
-                  onChange={(e) => setLastName(e.target.value.slice(0, 50))}
-                  placeholder="Иванов"
-                  className="bg-transparent outline-none w-full text-sm text-white placeholder:text-slate-400"
-                />
-              </div>
-            </label>
-          </div>
+            )}
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-sm text-slate-200 font-bold">Текст отзыва</span>
-              <span className="text-sm text-slate-300 font-mono">{content.length}/500</span>
+            <button
+              type="button"
+              onClick={() => {
+                onSaved?.();
+                onClose();
+              }}
+              className={
+                btnStyle
+                  ? "w-full font-bold text-sm py-3 flex items-center justify-center gap-2 transition cursor-pointer shadow-md border"
+                  : "w-full bg-gradient-to-r from-[#FFE580] via-[#E7C768] to-[#C8A038] hover:brightness-110 active:scale-95 text-[#17344F] font-bold text-sm py-3 rounded-2xl flex items-center justify-center gap-2 transition cursor-pointer shadow-md"
+              }
+              style={btnStyle}
+            >
+              Готово
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="text-sm text-slate-200 font-bold">Имя</span>
+                  <div className="mt-1 flex items-center gap-2 bg-transparent border border-white/20 rounded-xl px-3 py-2.5">
+                    <User className="w-4 h-4 text-slate-300" />
+                    <input
+                      type="text"
+                      value={firstName}
+                      onChange={(e) => setFirstName(e.target.value.slice(0, 50))}
+                      placeholder="Иван"
+                      className="bg-transparent outline-none w-full text-sm text-white placeholder:text-slate-400"
+                    />
+                  </div>
+                </label>
+                <label className="block">
+                  <span className="text-sm text-slate-200 font-bold">Фамилия</span>
+                  <div className="mt-1 flex items-center gap-2 bg-transparent border border-white/20 rounded-xl px-3 py-2.5">
+                    <User className="w-4 h-4 text-slate-300" />
+                    <input
+                      type="text"
+                      value={lastName}
+                      onChange={(e) => setLastName(e.target.value.slice(0, 50))}
+                      placeholder="Иванов"
+                      className="bg-transparent outline-none w-full text-sm text-white placeholder:text-slate-400"
+                    />
+                  </div>
+                </label>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-sm text-slate-200 font-bold">Текст отзыва</span>
+                  <span className="text-sm text-slate-300 font-mono">{content.length}/500</span>
+                </div>
+                <AudioField
+                  value={content}
+                  onChange={(val) => setContent(val)}
+                  onAudioUrlChange={(url) => setAudioUrl(url)}
+                  placeholder="Поделитесь впечатлениями о работе сервиса или наговорите отзыв голосом..."
+                  maxLength={500}
+                  theme={activeTheme}
+                />
+              </div>
             </div>
-            <AudioField
-              value={content}
-              onChange={(val) => setContent(val)}
-              onAudioUrlChange={(url) => setAudioUrl(url)}
-              placeholder="Поделитесь впечатлениями о работе сервиса или наговорите отзыв голосом..."
-              maxLength={500}
-            />
-          </div>
-        </div>
 
-        {err && (
-          <div className="bg-transparent border border-[#E7C768] p-3 text-sm text-[#E7C768] rounded-xl font-semibold leading-relaxed">
-            {err}
-          </div>
+            {err && (
+              <div className="bg-transparent border border-[#E7C768] p-3 text-sm text-[#E7C768] rounded-xl font-semibold leading-relaxed">
+                {err}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={submit}
+              className={
+                btnStyle
+                  ? "w-full font-bold text-sm py-3 flex items-center justify-center gap-2 transition cursor-pointer shadow-md border"
+                  : "w-full bg-gradient-to-r from-[#FFE580] via-[#E7C768] to-[#C8A038] hover:brightness-110 active:scale-95 text-[#17344F] font-bold text-sm py-3 rounded-2xl flex items-center justify-center gap-2 transition cursor-pointer shadow-md"
+              }
+              style={btnStyle}
+            >
+              <Send className="w-4 h-4" />
+              Отправить отзыв
+            </button>
+          </>
         )}
-
-        <button
-          type="button"
-          onClick={submit}
-          className="w-full bg-gradient-to-r from-[#FFE580] via-[#E7C768] to-[#C8A038] hover:brightness-110 active:scale-95 text-[#17344F] font-bold text-sm py-3 rounded-2xl flex items-center justify-center gap-2 transition cursor-pointer shadow-md"
-        >
-          <Send className="w-4 h-4" />
-          Отправить отзыв
-        </button>
       </div>
     </div>,
     document.body

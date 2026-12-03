@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import RRImage from "@/components/RRImage";
 import BlogAdmin from "@/components/admin/BlogAdmin";
+import EcosystemFooterAdmin from "@/components/admin/ecosystem/EcosystemFooterAdmin";
 import { dbClient, getAuthHeaders } from "@/lib/dbClient";
 import {
   EntityKind,
@@ -326,6 +327,7 @@ export default function AdminPanel() {
             {safeSection === "interviews" && <InterviewsSection />}
             {safeSection === "trainings" && <TrainingsSection />}
             {safeSection === "blog" && <BlogAdmin />}
+            {safeSection === "ecosystem" && <EcosystemFooterAdmin setToast={setToast} />}
             {safeSection === "mailings" && <MailingsSection setToast={setToast} />}
             {safeSection === "roles" && canManageRolesAndDb && <RolesSection setToast={setToast} />}
             {safeSection === "accounts" && <AccountsTab setToast={setToast} />}

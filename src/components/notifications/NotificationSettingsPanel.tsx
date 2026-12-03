@@ -19,6 +19,16 @@ interface NotificationSettingsPanelProps {
   activeTheme?: any;
   onOpenTelegramModal?: () => void;
   onConfigSynced?: (cfg: NotificationsConfigPayload) => void;
+  telegramTargetsOverride?: {
+    telegram_user_ids?: string;
+    telegram_group_ids?: string;
+    telegram_channel_ids?: string;
+  };
+  vacancyOptions?: Array<{
+    id: string;
+    companyName?: string;
+    roleName?: string;
+  }>;
   embedded?: boolean;
   className?: string;
 }
@@ -30,6 +40,8 @@ export default function NotificationSettingsPanel({
   activeTheme,
   onOpenTelegramModal,
   onConfigSynced,
+  telegramTargetsOverride,
+  vacancyOptions,
   embedded = false,
   className = "",
 }: NotificationSettingsPanelProps) {
@@ -51,7 +63,18 @@ export default function NotificationSettingsPanel({
     subscribePush,
     unsubscribePush,
     sendTestPush,
+    sendTestEvent,
   } = usePushNotifications({ role, employerId, candidateId });
+
+  const [selectedSampleProjectId, setSelectedSampleProjectId] = useState<string>("");
+  const [testingKeyChannel, setTestingKeyChannel] = useState<string | null>(null);
+  const [eventTestResults, setEventTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
+
+  useEffect(() => {
+    if (!selectedSampleProjectId && vacancyOptions && vacancyOptions.length > 0) {
+      setSelectedSampleProjectId(vacancyOptions[0].id);
+    }
+  }, [vacancyOptions, selectedSampleProjectId]);
 
   const [thresholdDrafts, setThresholdDrafts] = useState<Record<keyof NotificationThresholds, string>>({
     low_balance_rr: String(config.thresholds?.low_balance_rr ?? DEFAULT_NOTIFICATION_THRESHOLDS.low_balance_rr),
@@ -168,6 +191,22 @@ export default function NotificationSettingsPanel({
         [key]: cleanVal,
       },
     });
+  };
+
+  const handleTestEventChannel = async (eventKey: string, channel: NotificationChannelKey) => {
+    const busyId = `${eventKey}:${channel}`;
+    setTestingKeyChannel(busyId);
+    const res = await sendTestEvent({
+      eventKey,
+      channel,
+      projectId: selectedSampleProjectId || undefined,
+      telegramTargetsOverride,
+    });
+    setEventTestResults((prev) => ({
+      ...prev,
+      [eventKey]: { ok: res.ok, text: res.message },
+    }));
+    setTestingKeyChannel(null);
   };
 
   return (
@@ -373,6 +412,32 @@ export default function NotificationSettingsPanel({
           )}
         </div>
 
+        {role === "employer" && vacancyOptions && vacancyOptions.length > 0 && (
+          <div className="bg-transparent border border-white/15 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center gap-2.5 backdrop-blur-md">
+            <label
+              htmlFor="notif-sample-vacancy"
+              className="text-[14px] font-semibold text-slate-200 shrink-0"
+            >
+              Компания и вакансия для теста:
+            </label>
+            <select
+              id="notif-sample-vacancy"
+              value={selectedSampleProjectId}
+              onChange={(e) => setSelectedSampleProjectId(e.target.value)}
+              className="w-full sm:flex-1 min-w-0 bg-transparent border border-white/25 rounded-xl px-3 py-2 text-[14px] text-white focus:outline-none focus:border-[#E7C768]"
+            >
+              {vacancyOptions.map((v) => {
+                const label = [v.companyName, v.roleName].filter((s) => s && s.toLowerCase() !== "null").join(" — ") || v.id;
+                return (
+                  <option key={v.id} value={v.id} className="bg-[#0B1726] text-white">
+                    {label}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        )}
+
         <div className="space-y-2.5">
           {eventsList.map((ev) => {
             const mat = config.event_channels?.[ev.key] || { bell: true, telegram: true, push: true };
@@ -470,6 +535,59 @@ export default function NotificationSettingsPanel({
                     <span className="text-[14px] text-slate-400">
                       (по умолчанию: {thDefault} {ev.thresholdUnit || ""})
                     </span>
+                  </div>
+                )}
+
+                {/* Per-event channel test triggers */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
+                  <span className="text-[14px] text-slate-300">Проверить отправку этапа:</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={testingKeyChannel !== null}
+                      onClick={() => void handleTestEventChannel(ev.key, "telegram")}
+                      className="cursor-pointer bg-transparent hover:bg-white/10 border border-white/25 hover:border-[#E7C768] text-white text-[14px] font-semibold px-3 py-1.5 min-h-[38px] rounded-xl transition inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {testingKeyChannel === `${ev.key}:telegram` ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-[#E7C768]" />
+                      ) : (
+                        <Send className="w-4 h-4 text-[#E7C768]" />
+                      )}
+                      <span>Тест Telegram</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={testingKeyChannel !== null}
+                      onClick={() => void handleTestEventChannel(ev.key, "bell")}
+                      className="cursor-pointer bg-transparent hover:bg-white/10 border border-white/25 hover:border-[#E7C768] text-white text-[14px] font-semibold px-3 py-1.5 min-h-[38px] rounded-xl transition inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {testingKeyChannel === `${ev.key}:bell` ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-[#E7C768]" />
+                      ) : (
+                        <Bell className="w-4 h-4 text-[#E7C768]" />
+                      )}
+                      <span>Тест Колокольчик</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={testingKeyChannel !== null}
+                      onClick={() => void handleTestEventChannel(ev.key, "push")}
+                      className="cursor-pointer bg-transparent hover:bg-white/10 border border-white/25 hover:border-[#E7C768] text-white text-[14px] font-semibold px-3 py-1.5 min-h-[38px] rounded-xl transition inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {testingKeyChannel === `${ev.key}:push` ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-[#E7C768]" />
+                      ) : (
+                        <Smartphone className="w-4 h-4 text-[#E7C768]" />
+                      )}
+                      <span>Тест Push</span>
+                    </button>
+                  </div>
+                </div>
+
+                {eventTestResults[ev.key] && (
+                  <div className="bg-transparent border border-[#E7C768]/60 rounded-xl px-3.5 py-2 text-[14px] text-[#F4EE8E] flex items-start gap-2 backdrop-blur-md">
+                    <CheckCircle2 className="w-4 h-4 text-[#E7C768] shrink-0 mt-0.5" />
+                    <span className="leading-snug break-words">{eventTestResults[ev.key].text}</span>
                   </div>
                 )}
               </div>

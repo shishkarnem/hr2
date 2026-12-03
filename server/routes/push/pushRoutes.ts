@@ -12,9 +12,11 @@ import {
 } from "../../services/push/pushService";
 import crypto from "crypto";
 
+import { registerTestNotificationRoutes } from "./testNotificationRoutes";
+
 export const pushRouter = Router();
 
-async function resolveActor(db: any, req: Request): Promise<{
+export async function resolveActor(db: any, req: Request): Promise<{
   role: NotificationOwnerRole;
   row: any;
   ownerId: string;
@@ -346,3 +348,5 @@ async function handleSaveNotificationPreferences(req: Request, res: Response) {
 
 pushRouter.put(["/notifications/preferences", "/notifications/preferences/save"], handleSaveNotificationPreferences);
 pushRouter.post(["/notifications/preferences", "/notifications/preferences/save"], handleSaveNotificationPreferences);
+
+registerTestNotificationRoutes(pushRouter);

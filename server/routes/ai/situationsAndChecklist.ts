@@ -19,8 +19,13 @@ import {
   storeFailedAiJob,
   persistCandidateAfterSituations,
   persistCandidateAfterChecklist,
+  normalizeAiFlags,
+  parseAntiAiFlag,
+  resolveBlockAntiAiFlag,
+  stripAiDetectionFromPromptText,
 } from "../../aiHelpers/common";
 import { normalizeKind, parseMultiList, calcMultiChoiceScore } from "../../aiHelpers/quizAndOptions";
+import { extractRequestOriginUrl } from "../../services/telegram";
 
 export const situationsAndChecklistRouter = Router();
 
@@ -199,15 +204,16 @@ export const handleGradeSituations = async (req: Request, res: Response) => {
       }
     } catch {}
 
+    const isDemo = Boolean(demo_user_id && !candidate_id && !is_preview);
+    const dbAntiAi = resolveBlockAntiAiFlag({
+      row: blkRow,
+      parsedPayload: parsedBlk,
+      parsedSettings,
+      wishes: employerWishes,
+    });
+    const parsedReqAntiAi = parseAntiAiFlag(reqAntiAi);
     const antiAiEnabled =
-      reqAntiAi !== undefined
-        ? Boolean(reqAntiAi)
-        : Boolean(
-            blkRow?.anti_ai_enabled ||
-              parsedBlk?.anti_ai_enabled ||
-              parsedSettings?.anti_ai_enabled ||
-              /Защита от нейросетей/i.test(employerWishes)
-          );
+      (Boolean(is_preview) || isDemo) && parsedReqAntiAi !== undefined ? parsedReqAntiAi : dbAntiAi;
 
     const items = situations.map((s: any, idx: number) => ({
       id: s.id || `s${idx + 1}`,
@@ -217,19 +223,20 @@ export const handleGradeSituations = async (req: Request, res: Response) => {
       answer: String(ansObj[s.id] ?? ansObj[`s${idx + 1}`] ?? "").slice(0, 3000),
     }));
 
-    const isDemo = Boolean(demo_user_id && !candidate_id && !is_preview);
     const baseKey = isDemo ? "demo_situations_evaluation" : "situation_analysis";
     const promptKey = isProMax ? `${baseKey}_promax` : baseKey;
+    const antiAiItemFields = antiAiEnabled ? `"raw_score":0..100,"ai_detected":boolean,` : "";
     const promptData = await getProTalkPrompt(
       promptKey,
       `Ты — эксперт по ролевым интервью и оценке практических кейсов на собеседовании. Должность: "{{title}}".
 По каждой ситуации оцени ответ кандидата от 0 до 100 баллов с учётом критериев, дай развёрнутый комментарий (2-3 предложения) и конкретную рекомендацию.
-ВАЖНО: Пиши "feedback", "recommendation" и "advice" строго во втором лице (обращаясь напрямую к кандидату на «Вы»: «Вам стоит...», «В Вашем ответе...»), без инструкций работодателю («попросите кандидата», «уточните у соискателя»).
+Важно: пиши "feedback", "recommendation" и "advice" строго во втором лице (обращаясь напрямую к кандидату на «Вы»: «Вам стоит...», «В Вашем ответе...»), без инструкций работодателю («попросите кандидата», «уточните у соискателя»).
+Отдельно для карточки работодателя сформируй массивы "green_flags", "red_flags" и "risks" без капслока.
 
 Ситуации и ответы:
 {{situations_json}}
 
-Верни строго JSON: {"items":[{"id":string,"score":0..100,"raw_score":0..100,"ai_detected":boolean,"feedback":string,"recommendation":string}],"advice":string}`,
+Верни строго JSON без капслока: {"items":[{"id":string,"score":0..100,${antiAiItemFields}"feedback":string,"recommendation":string}],"advice":string,"strengths":[string],"gaps":[string],"green_flags":[{"title":string,"evidence":string}],"red_flags":[{"title":string,"evidence":string,"severity":"high"}],"risks":[{"title":string,"evidence":string,"severity":"low"|"medium"|"high"}]}`,
       isProMax
     );
 
@@ -237,7 +244,7 @@ export const handleGradeSituations = async (req: Request, res: Response) => {
 Ситуации и ответы:
 ${JSON.stringify(items)}
 
-Верни строго JSON (обращаясь к кандидату на «Вы»): {"items":[{"id":string,"score":0..100,"raw_score":0..100,"ai_detected":boolean,"feedback":string,"recommendation":string}],"advice":string}`;
+Верни строго JSON (обращаясь к кандидату на «Вы», без капслока): {"items":[{"id":string,"score":0..100,${antiAiItemFields}"feedback":string,"recommendation":string}],"advice":string,"strengths":[string],"gaps":[string],"green_flags":[{"title":string,"evidence":string}],"red_flags":[{"title":string,"evidence":string,"severity":"high"}],"risks":[{"title":string,"evidence":string,"severity":"low"|"medium"|"high"}]}`;
 
     const llmMessages = buildLlmMessagesFromPrompt(
       promptData,
@@ -245,20 +252,34 @@ ${JSON.stringify(items)}
         title: title || "Специалист",
         role_name: title || "Специалист",
         situations_json: JSON.stringify(items),
-        wishes: employerWishes,
+        wishes: antiAiEnabled ? employerWishes : stripAiDetectionFromPromptText(employerWishes),
       },
       fallbackMsg
     );
 
+    if (!antiAiEnabled) {
+      for (const msg of llmMessages) {
+        if (msg && typeof msg.content === "string") {
+          msg.content = stripAiDetectionFromPromptText(msg.content);
+        }
+      }
+    }
+
     const lastMsg = llmMessages[llmMessages.length - 1];
+    lastMsg.content += `\n\nДополнительно обязательно включи в JSON массивы "green_flags" ([{title, evidence}]), "red_flags" ([{title, evidence, severity}]) и "risks" ([{title, evidence, severity}]) без капслока.`;
     if (employerWishes) {
-      lastMsg.content += `\n\nДополнительные указания работодателя:\n${employerWishes}`;
+      const cleanedWishes = antiAiEnabled ? employerWishes : stripAiDetectionFromPromptText(employerWishes);
+      if (cleanedWishes) {
+        lastMsg.content += `\n\nДополнительные указания работодателя:\n${cleanedWishes}`;
+      }
     }
     if (antiAiEnabled) {
       lastMsg.content += `\n\nПравило защиты от нейросетей (включено работодателем):
 Проверь ответ кандидата по каждой ситуации на признаки генерации нейросетью.
 Для каждой ситуации в массиве items верни поля "ai_detected": boolean и "raw_score": 0..100.
 Если обнаружено использование нейросети ("ai_detected": true), снизь score ровно в 2 раза (score = Math.round(raw_score / 2)) и укажи это в feedback.`;
+    } else {
+      lastMsg.content += `\n\nПроверка на использование нейросетей отключена работодателем: не проверяй и не оценивай ответы на признаки генерации ИИ, не добавляй ai_detected и не снижай баллы за стиль текста.`;
     }
 
     let chatId = "";
@@ -313,7 +334,7 @@ ${JSON.stringify(items)}
       const rawParsed = Math.max(0, Math.min(100, Number(it.raw_score ?? it.score) || 0));
       const aiDetected = Boolean(antiAiEnabled && (it.ai_detected === true || detectAiTextHeuristic(userAns)));
       let finalScore = Math.max(0, Math.min(100, Number(it.score) || 0));
-      let feedback = String(it.feedback || "").slice(0, 800);
+      let feedback = String(it.feedback || "").slice(0, 6000);
 
       if (aiDetected) {
         const baseScore = it.raw_score !== undefined ? rawParsed : (finalScore > 0 ? finalScore : rawParsed);
@@ -334,7 +355,7 @@ ${JSON.stringify(items)}
         score: finalScore,
         raw_score: aiDetected ? (it.raw_score !== undefined ? rawParsed : finalScore * 2) : rawParsed,
         ai_detected: aiDetected,
-        feedback: feedback.slice(0, 800),
+        feedback: feedback.slice(0, 6000),
       };
     });
 
@@ -362,7 +383,7 @@ ${JSON.stringify(items)}
 
     const avgScore = results.length ? Math.round(results.reduce((s: number, x: any) => s + x.score, 0) / results.length) : 50;
     const anyAiDetected = results.some((r: any) => r.ai_detected);
-    let advice = String(obj.advice || "Оценка сформирована по критериям ролевых ситуаций.").slice(0, 800);
+    let advice = String(obj.advice || "Оценка сформирована по критериям ролевых ситуаций.").slice(0, 16000);
     if (antiAiEnabled && anyAiDetected && !/нейросет|ии/i.test(advice)) {
       advice += " Внимание: в ответах обнаружены признаки использования нейросети, баллы по соответствующим вопросам снижены в 2 раза.";
     }
@@ -370,11 +391,15 @@ ${JSON.stringify(items)}
     const status = isProMax ? "fallback_succeeded" : "primary_succeeded";
 
     const sitStrengths = Array.isArray(obj.strengths) && obj.strengths.length > 0
-      ? obj.strengths.map((s: any) => String(s).slice(0, 300))
-      : results.filter((x: any) => x.score >= 70).map((x: any) => `Уверенное решение ситуации: ${x.title || x.id}`).slice(0, 3);
+      ? obj.strengths.map((s: any) => String(s).slice(0, 1500))
+      : results.filter((x: any) => x.score >= 70).map((x: any) => `Уверенное решение ситуации: ${x.title || x.id}`).slice(0, 10);
     const sitGaps = Array.isArray(obj.gaps) && obj.gaps.length > 0
-      ? obj.gaps.map((s: any) => String(s).slice(0, 300))
-      : results.filter((x: any) => x.score < 70).map((x: any) => x.feedback || `Рекомендуется развить подход к ситуации ${x.title || x.id}`).slice(0, 3);
+      ? obj.gaps.map((s: any) => String(s).slice(0, 1500))
+      : results.filter((x: any) => x.score < 70).map((x: any) => x.feedback || `Рекомендуется развить подход к ситуации ${x.title || x.id}`).slice(0, 10);
+
+    const sitGreenFlags = normalizeAiFlags(obj.green_flags);
+    const sitRedFlags = normalizeAiFlags(obj.red_flags, { defaultSeverity: "high" });
+    const sitRisks = normalizeAiFlags(obj.risks, { defaultSeverity: "medium" });
 
     const resultPayload = {
       score: avgScore,
@@ -385,13 +410,27 @@ ${JSON.stringify(items)}
       strengths: sitStrengths,
       gaps: sitGaps,
       areas_to_improve: sitGaps,
+      green_flags: sitGreenFlags,
+      red_flags: sitRedFlags,
+      risks: sitRisks,
       anti_ai_enabled: antiAiEnabled,
       ai_detected: anyAiDetected,
     };
 
+    const originDomain = extractRequestOriginUrl(req);
     if (!is_preview && !isDemo && candidate_id && db) {
       try {
-        await persistCandidateAfterSituations({ db, candidate_id, projRow, pid, avgScore, resultPayload, ansObj });
+        await persistCandidateAfterSituations({
+          db,
+          candidate_id,
+          projRow,
+          pid,
+          avgScore,
+          resultPayload,
+          ansObj,
+          originDomain,
+          isProMax,
+        });
       } catch (err: any) {
         console.error("[handleGradeSituations] Candidate persistence error:", err);
       }
@@ -503,15 +542,16 @@ export const handleGradeChecklist = async (req: Request, res: Response) => {
       }
     } catch {}
 
+    const isDemo = Boolean(demo_user_id && !candidate_id && !is_preview);
+    const dbAntiAi = resolveBlockAntiAiFlag({
+      row: blkRow,
+      parsedPayload: parsedBlk,
+      parsedSettings,
+      wishes: employerWishes,
+    });
+    const parsedReqAntiAi = parseAntiAiFlag(reqAntiAi);
     const antiAiEnabled =
-      reqAntiAi !== undefined
-        ? Boolean(reqAntiAi)
-        : Boolean(
-            blkRow?.anti_ai_enabled ||
-              parsedBlk?.anti_ai_enabled ||
-              parsedSettings?.anti_ai_enabled ||
-              /Защита от нейросетей/i.test(employerWishes)
-          );
+      (Boolean(is_preview) || isDemo) && parsedReqAntiAi !== undefined ? parsedReqAntiAi : dbAntiAi;
 
     const fullBatch = questions.map((q: any, idx: number) => {
       const kind = normalizeKind(q.kind);
@@ -554,9 +594,9 @@ export const handleGradeChecklist = async (req: Request, res: Response) => {
       };
     });
 
-    const isDemo = Boolean(demo_user_id && !candidate_id && !is_preview);
     const baseKey = isDemo ? "demo_checklist_evaluation" : "checklist_evaluation";
     const promptKey = isProMax ? `${baseKey}_promax` : baseKey;
+    const antiAiChkFields = antiAiEnabled ? `"raw_score":number,"ai_detected":boolean,` : "";
     const promptData = await getProTalkPrompt(
       promptKey,
       `Ты — строгий проверяющий ответы кандидата на чек-лист собеседования. Должность: "{{title}}".
@@ -564,12 +604,12 @@ export const handleGradeChecklist = async (req: Request, res: Response) => {
 Вопросы и ответы:
 {{questions_json}}
 
-Верни строго JSON без markdown:
-{"items":[{"id":string,"score":number,"raw_score":number,"ai_detected":boolean,"max":number,"verdict":"correct|partial|wrong","explanation":string,"what_was_right":string,"what_was_wrong":string}],"total":0..100,"summary":string,"strengths":[string],"gaps":[string]}`,
+Верни строго JSON без markdown и без капслока:
+{"items":[{"id":string,"score":number,${antiAiChkFields}"max":number,"verdict":"correct|partial|wrong","explanation":string,"what_was_right":string,"what_was_wrong":string}],"total":0..100,"summary":string,"strengths":[string],"gaps":[string],"green_flags":[{"title":string,"evidence":string}],"red_flags":[{"title":string,"evidence":string,"severity":"high"}],"risks":[{"title":string,"evidence":string,"severity":"low"|"medium"|"high"}]}`,
       isProMax
     );
 
-    const fallbackMsg = `Должность: "${title || "Специалист"}"\nВсего вопросов: ${questions.length}\nВопросы и ответы:\n${JSON.stringify(fullBatch)}\n\nВерни строго JSON без markdown:\n{"items":[{"id":string,"score":0..5,"raw_score":0..5,"ai_detected":boolean,"max":5,"verdict":"correct|partial|wrong","explanation":string,"what_was_right":string,"what_was_wrong":string}],"total":0..100,"summary":string,"strengths":[string],"gaps":[string]}`;
+    const fallbackMsg = `Должность: "${title || "Специалист"}"\nВсего вопросов: ${questions.length}\nВопросы и ответы:\n${JSON.stringify(fullBatch)}\n\nВерни строго JSON без markdown и без капслока:\n{"items":[{"id":string,"score":0..5,${antiAiChkFields}"max":5,"verdict":"correct|partial|wrong","explanation":string,"what_was_right":string,"what_was_wrong":string}],"total":0..100,"summary":string,"strengths":[string],"gaps":[string],"green_flags":[{"title":string,"evidence":string}],"red_flags":[{"title":string,"evidence":string,"severity":"high"}],"risks":[{"title":string,"evidence":string,"severity":"low"|"medium"|"high"}]}`;
     const llmMessages = buildLlmMessagesFromPrompt(
       promptData,
       {
@@ -577,19 +617,33 @@ export const handleGradeChecklist = async (req: Request, res: Response) => {
         role_name: title || "Специалист",
         questions_count: questions.length,
         questions_json: JSON.stringify(fullBatch),
-        wishes: employerWishes,
+        wishes: antiAiEnabled ? employerWishes : stripAiDetectionFromPromptText(employerWishes),
       },
       fallbackMsg
     );
 
+    if (!antiAiEnabled) {
+      for (const msg of llmMessages) {
+        if (msg && typeof msg.content === "string") {
+          msg.content = stripAiDetectionFromPromptText(msg.content);
+        }
+      }
+    }
+
     const lastMsg = llmMessages[llmMessages.length - 1];
+    lastMsg.content += `\n\nДополнительно обязательно включи в JSON массивы "green_flags" ([{title, evidence}]), "red_flags" ([{title, evidence, severity}]) и "risks" ([{title, evidence, severity}]) без капслока.`;
     if (employerWishes) {
-      lastMsg.content += `\n\nДополнительные указания работодателя:\n${employerWishes}`;
+      const cleanedWishes = antiAiEnabled ? employerWishes : stripAiDetectionFromPromptText(employerWishes);
+      if (cleanedWishes) {
+        lastMsg.content += `\n\nДополнительные указания работодателя:\n${cleanedWishes}`;
+      }
     }
     if (antiAiEnabled) {
       lastMsg.content += `\n\nПравило защиты от нейросетей (включено работодателем):
 Для открытых вопросов (kind="text" или kind="paragraph") проверяй ответ на признаки генерации нейросетью.
 Верни "ai_detected": boolean и "raw_score". Если "ai_detected": true, снизь score ровно в 2 раза и укажи это в explanation.`;
+    } else {
+      lastMsg.content += `\n\nПроверка на использование нейросетей отключена работодателем: не проверяй и не оценивай ответы на признаки генерации ИИ, не добавляй ai_detected и не снижай баллы за стиль текста.`;
     }
 
     let chatId = "";
@@ -776,7 +830,7 @@ export const handleGradeChecklist = async (req: Request, res: Response) => {
     const score100 = Math.min(100, Math.round((totalPoints / maxPoints) * 100));
     const anyAiDetected = items.some((x) => x.ai_detected);
 
-    let summary = String(aiObj?.summary || `Анкета чек-листа проверена: итоговый результат ${score100} из 100 баллов.`).slice(0, 1500);
+    let summary = String(aiObj?.summary || `Анкета чек-листа проверена: итоговый результат ${score100} из 100 баллов.`).slice(0, 16000);
     if (aiObj?.total != null && Math.round(Number(aiObj.total)) !== score100) {
       const rawTotal = String(aiObj.total);
       summary = summary.replace(new RegExp(`${rawTotal}\\s*(из|\\/)\\s*100`, "gi"), `${score100} $1 100`);
@@ -787,12 +841,23 @@ export const handleGradeChecklist = async (req: Request, res: Response) => {
 
     const chkStrengths =
       Array.isArray(aiObj?.strengths) && aiObj.strengths.length > 0
-        ? aiObj.strengths.map((s: any) => String(s).slice(0, 300))
-        : items.filter((it) => it.verdict === "correct" || it.score >= 4).map((it) => it.what_was_right || it.question).filter(Boolean).slice(0, 4);
+        ? aiObj.strengths.map((s: any) => String(s).slice(0, 1500))
+        : items
+            .filter((it) => it.verdict === "correct" || it.score >= it.max * 0.8)
+            .map((it) => String(it.what_was_right || "").trim())
+            .filter(Boolean)
+            .slice(0, 10);
     const chkGaps =
       Array.isArray(aiObj?.gaps) && aiObj.gaps.length > 0
-        ? aiObj.gaps.map((s: any) => String(s).slice(0, 300))
-        : items.filter((it) => it.verdict === "wrong" || it.score < 3).map((it) => it.what_was_wrong || it.question).filter(Boolean).slice(0, 4);
+        ? aiObj.gaps.map((s: any) => String(s).slice(0, 1500))
+        : items
+            .filter((it) => it.verdict === "wrong" || it.score < it.max * 0.6)
+            .map((it) => String(it.what_was_wrong || "").trim())
+            .filter(Boolean)
+            .slice(0, 10);
+    const chkGreenFlags = normalizeAiFlags(aiObj?.green_flags);
+    const chkRedFlags = normalizeAiFlags(aiObj?.red_flags, { defaultSeverity: "high" });
+    const chkRisks = normalizeAiFlags(aiObj?.risks, { defaultSeverity: "medium" });
 
     const feedbackPayload = {
       items,
@@ -804,9 +869,13 @@ export const handleGradeChecklist = async (req: Request, res: Response) => {
       strengths: chkStrengths,
       gaps: chkGaps,
       areas_to_improve: chkGaps,
+      green_flags: chkGreenFlags,
+      red_flags: chkRedFlags,
+      risks: chkRisks,
     };
     const jobId = `job-chk-${Date.now()}`;
     const status = isProMax ? "fallback_succeeded" : "primary_succeeded";
+    const originDomain = extractRequestOriginUrl(req);
 
     if (!is_preview && !isDemo && candidate_id && db) {
       try {
@@ -820,6 +889,7 @@ export const handleGradeChecklist = async (req: Request, res: Response) => {
           feedbackPayload,
           ansObj,
           items,
+          originDomain,
         });
       } catch (err: any) {
         console.error("[handleGradeChecklist] Candidate persistence error:", err);

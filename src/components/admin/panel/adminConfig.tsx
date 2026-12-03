@@ -11,6 +11,7 @@ import {
   BookOpen,
   FileText,
   Database,
+  LayoutGrid,
 } from "lucide-react";
 
 export type SectionKey =
@@ -22,6 +23,7 @@ export type SectionKey =
   | "interviews"
   | "trainings"
   | "blog"
+  | "ecosystem"
   | "mailings"
   | "roles"
   | "accounts"
@@ -43,6 +45,7 @@ export const SECTIONS: AdminSectionItem[] = [
   { key: "interviews", label: "Интервью", icon: MessageSquare },
   { key: "trainings", label: "Обучения", icon: GraduationCap },
   { key: "blog", label: "Блог", icon: BookOpen },
+  { key: "ecosystem", label: "Экосистема", icon: LayoutGrid },
   { key: "reviews", label: "Отзывы", icon: MessageSquare },
   { key: "mailings", label: "Рассылки", icon: Mail },
   { key: "roles", label: "Роли", icon: KeyRound },
@@ -63,6 +66,7 @@ export const SUPER_ADMIN_ROLE_SET = new Set([
   "super_admin",
   "super-admin",
   "superadmin",
+  "super admin",
   "супер-админ",
   "суперадмин",
 ]);
@@ -70,6 +74,8 @@ export const SUPER_ADMIN_ROLE_SET = new Set([
 export const ADMIN_ROLE_SET = new Set([
   "admin",
   "админ",
+  "администратор",
+  "administrator",
   ...SUPER_ADMIN_ROLE_SET,
 ]);
 
@@ -91,6 +97,24 @@ export function isSuperAdminUser(
   const pid = String(user.publicId ?? user.public_id ?? "").replace(/^emp-?/i, "").trim();
   const id = String(user.id ?? "").trim();
   return pid === "100007" || id === "b5396cf9-9cd0-4614-a60d-ff77bae24ed5";
+}
+
+export function canUserAccessAdminPanel(
+  user?: {
+    role?: unknown;
+    is_admin?: unknown;
+    id?: unknown;
+    publicId?: unknown;
+    public_id?: unknown;
+    email?: unknown;
+  } | null
+): boolean {
+  if (!user || typeof user !== "object") return false;
+  if (isAdminOrSuperAdminRole(user.role)) return true;
+  if (Boolean(user.is_admin)) return true;
+  if (isSuperAdminUser(user)) return true;
+  const email = String(user.email ?? "").trim().toLowerCase();
+  return email === "shishkarnem@gmail.com";
 }
 
 export function classifyClient(c: any): {
@@ -226,7 +250,11 @@ export const RU_LABELS: Record<string, Record<string, string>> = {
   transactions: {
     wallet_id: "Кошелёк",
     type: "Тип",
+    type_balance: "Категория баланса",
     amount_rr: "Сумма RR",
+    amount_limits: "Сумма лимитов, шт.",
+    type_limits: "Вид лимита",
+    description: "Описание операции",
     ref_table: "Источник (таблица)",
     ref_id: "Источник (запись)",
     note: "Комментарий",

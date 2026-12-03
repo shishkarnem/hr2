@@ -1,47 +1,95 @@
 import crypto from "crypto";
 import { Request, Response } from "express";
 import { callProTalkLLM, getProTalkPrompt } from "../../services/protalkAi";
-import { tryParseLLMJson } from "../../services/utils";
-import { formatChatIdFromPrefix, resolveCandidate6DigitPublicId } from "../../services/chatIdHelpers";
-import { getProTalkDB } from "../../db";
+import { formatEmployerChatId, resolveEmployerPublicId } from "../../services/chatIdHelpers";
+import { ensureEmployerPublicId, resolveEmployerByToken } from "../../routes/auth/helpers";
+import { getProTalkDB, PgDBWrapper } from "../../db";
 import { candidateAiJobStore, buildLlmMessagesFromPrompt, storeFailedAiJob } from "../common";
+import {
+  safeParseJson,
+  normalizeStageKey,
+  extractProseText,
+  extractStageEvidence,
+  normalizeTrainingSummaryResponse,
+  type StageBreakdownItem,
+} from "./trainingSummaryNormalizer";
 
-function safeParseJson(val: any): any {
-  if (!val) return null;
-  if (typeof val === "object") return val;
-  try {
-    return JSON.parse(String(val));
-  } catch {
-    return null;
-  }
-}
+export { extractProseText, normalizeTrainingSummaryResponse, type StageBreakdownItem };
 
-function normalizeStageKey(raw: string): "professional" | "product" | "system" | null {
-  const s = String(raw || "").toLowerCase();
-  if (s.includes("prof") || s.includes("профес")) return "professional";
-  if (s.includes("prod") || s.includes("продукт")) return "product";
-  if (s.includes("sys") || s.includes("систем")) return "system";
-  return null;
-}
+export async function resolveSummaryLauncherEmployerPublicId(
+  db: PgDBWrapper,
+  req: Request,
+  body: Record<string, any>,
+  cand: Record<string, any>,
+  proj: Record<string, any> | null
+): Promise<string> {
+  const authHeader = String(req.headers?.authorization || req.headers?.["x-employer-token"] || "").trim();
+  const token = authHeader.replace(/^Bearer\s+/i, "").trim();
 
-function extractSummaryText(feedback: any, fallbackText = ""): string {
-  if (!feedback) return fallbackText;
-  if (typeof feedback === "string") return feedback.trim() || fallbackText;
-  if (typeof feedback === "object") {
-    const parts: string[] = [];
-    if (feedback.summary) parts.push(String(feedback.summary));
-    if (feedback.verdict) parts.push(`Вердикт: ${feedback.verdict}`);
-    if (feedback.recommendation) parts.push(`Рекомендация: ${feedback.recommendation}`);
-    if (Array.isArray(feedback.strengths) && feedback.strengths.length > 0) {
-      parts.push(`Сильные стороны: ${feedback.strengths.slice(0, 4).join("; ")}`);
+  if (token) {
+    const empByTok = await resolveEmployerByToken(db, token).catch(() => null);
+    if (empByTok) {
+      const pid = empByTok.public_id
+        ? String(empByTok.public_id).replace(/\D/g, "")
+        : await ensureEmployerPublicId(db, empByTok).catch(() => "");
+      if (pid && pid.length >= 4) {
+        return pid === "1100007" ? "100007" : pid;
+      }
     }
-    if (Array.isArray(feedback.gaps) && feedback.gaps.length > 0) {
-      parts.push(`Зоны роста: ${feedback.gaps.slice(0, 3).map((g: any) => (typeof g === "string" ? g : g?.criterion || g?.finding || "")).filter(Boolean).join("; ")}`);
+    if (token.startsWith("emp_token_") || token.startsWith("session_")) {
+      const rawId = token.replace(/^(emp_token_|session_)/, "").trim();
+      if (rawId) {
+        const cleanPid = rawId.replace(/^emp-?/i, "").trim();
+        const empRow = await db
+          .get(
+            `SELECT id, public_id FROM employers WHERE id = ? OR CAST(public_id AS TEXT) = ? OR CAST(public_id AS TEXT) = ? LIMIT 1`,
+            [rawId, rawId, cleanPid]
+          )
+          .catch(() => null);
+        if (empRow?.public_id) {
+          const pid = String(empRow.public_id).replace(/\D/g, "");
+          if (pid && pid.length >= 4) return pid === "1100007" ? "100007" : pid;
+        }
+      }
     }
-    return parts.join(" | ") || fallbackText;
   }
-  return fallbackText;
+
+  const headerEmpId = String(req.headers?.["x-employer-id"] || "").trim();
+  const explicitIds = [
+    body?.employer_public_id,
+    body?.employerPublicId,
+    body?.employer_id,
+    body?.employerId,
+    headerEmpId,
+  ]
+    .map((v) => String(v || "").trim())
+    .filter((v) => v && v !== "undefined" && v !== "null");
+
+  for (const rawEmp of explicitIds) {
+    const cleanEmp = rawEmp.replace(/^emp-?/i, "").trim();
+    const empRow = await db
+      .get(
+        `SELECT id, public_id FROM employers WHERE id = ? OR CAST(public_id AS TEXT) = ? OR CAST(public_id AS TEXT) = ? LIMIT 1`,
+        [rawEmp, rawEmp, cleanEmp]
+      )
+      .catch(() => null);
+    if (empRow?.public_id) {
+      const pid = String(empRow.public_id).replace(/\D/g, "");
+      if (pid && pid.length >= 4) return pid === "1100007" ? "100007" : pid;
+    }
+    const digitsMatch = cleanEmp.match(/^(\d{4,15})$/);
+    if (digitsMatch?.[1]) {
+      return digitsMatch[1] === "1100007" ? "100007" : digitsMatch[1];
+    }
+  }
+
+  return await resolveEmployerPublicId(db, {
+    projectId: cand?.project_id,
+    companyId: proj?.company_id || cand?.company_id,
+  });
 }
+
+
 
 export const handleEvaluateTrainingSummaryV2 = async (req: Request, res: Response) => {
   try {
@@ -75,10 +123,13 @@ export const handleEvaluateTrainingSummaryV2 = async (req: Request, res: Respons
             [String(cand.project_id), String(cand.project_id)]
           )
         : Promise.resolve(null),
-      db.get(`SELECT * FROM candidate_scores WHERE candidate_id = ? OR candidate_id = ? LIMIT 1`, [
-        cand.id,
-        String(cand.public_id || ""),
-      ]),
+      db.get(
+        `SELECT * FROM candidate_scores
+         WHERE candidate_id = ? OR candidate_id = ?
+         ORDER BY (training_summary_generated_at IS NOT NULL) DESC, updated_at DESC NULLS LAST
+         LIMIT 1`,
+        [cand.id, String(cand.public_id || "")]
+      ),
       db.all(`SELECT * FROM candidate_stage_progress WHERE candidate_id = ? OR candidate_id = ?`, [
         cand.id,
         String(cand.public_id || ""),
@@ -98,40 +149,54 @@ export const handleEvaluateTrainingSummaryV2 = async (req: Request, res: Respons
     const sitScore = sc.situations_score ?? cand.situations_score ?? null;
     const ovrScore = sc.overall_score ?? cand.overall_score ?? cand.score ?? null;
 
-    const stageMap: Record<"professional" | "product" | "system", {
-      label: string;
-      passed: boolean;
-      score: number | null;
-      summary: string;
-    }> = {
-      professional: { label: "Профессия", passed: false, score: null, summary: "" },
-      product: { label: "Продукт", passed: false, score: null, summary: "" },
-      system: { label: "Система", passed: false, score: null, summary: "" },
+    const stageMap: Record<
+      "professional" | "product" | "system",
+      {
+        label: string;
+        passed: boolean;
+        score: number | null;
+        summary: string;
+        strengths: string[];
+        gaps: string[];
+        fullText: string;
+      }
+    > = {
+      professional: { label: "Профессия", passed: false, score: null, summary: "", strengths: [], gaps: [], fullText: "" },
+      product: { label: "Продукт", passed: false, score: null, summary: "", strengths: [], gaps: [], fullText: "" },
+      system: { label: "Система", passed: false, score: null, summary: "", strengths: [], gaps: [], fullText: "" },
     };
 
     for (const sp of stageProgressRows || []) {
       const k = normalizeStageKey(sp.stage);
       if (!k) continue;
-      const empSum = safeParseJson(sp.employer_summary) || safeParseJson(sp.last_feedback);
+      const ev = extractStageEvidence(safeParseJson(sp.employer_summary) || safeParseJson(sp.last_feedback));
       const passed = Boolean(sp.passed_at) || String(sp.status || "").toLowerCase() === "passed";
       const stScore = sp.best_score ?? sp.last_score ?? null;
       stageMap[k] = {
         label: stageMap[k].label,
         passed: stageMap[k].passed || passed,
         score: stScore != null ? Number(stScore) : stageMap[k].score,
-        summary: extractSummaryText(empSum) || stageMap[k].summary,
+        summary: ev.summary || stageMap[k].summary,
+        strengths: ev.strengths.length > 0 ? ev.strengths : stageMap[k].strengths,
+        gaps: ev.gaps.length > 0 ? ev.gaps : stageMap[k].gaps,
+        fullText: ev.fullText || stageMap[k].fullText,
       };
     }
 
     for (const att of attemptRows || []) {
       const k = normalizeStageKey(att.stage);
       if (!k) continue;
-      const attFb = safeParseJson(att.feedback);
+      const attEv = extractStageEvidence(safeParseJson(att.feedback));
       const attScore = att.score != null ? Number(att.score) : null;
       const passed = Boolean(att.passed === 1 || att.passed === true);
       if (passed) stageMap[k].passed = true;
       if (stageMap[k].score === null && attScore !== null) stageMap[k].score = attScore;
-      if (!stageMap[k].summary && attFb) stageMap[k].summary = extractSummaryText(attFb);
+      if (!stageMap[k].summary && attEv.summary) {
+        stageMap[k].summary = attEv.summary;
+        stageMap[k].strengths = attEv.strengths;
+        stageMap[k].gaps = attEv.gaps;
+        stageMap[k].fullText = attEv.fullText;
+      }
     }
 
     const isCertified = String(cand.crm_stage || cand.stage || cand.current_stage || "").toLowerCase() === "certified";
@@ -148,31 +213,31 @@ export const handleEvaluateTrainingSummaryV2 = async (req: Request, res: Respons
       });
     }
 
-    const resumeSummary = extractSummaryText(
+    const resumeEv = extractStageEvidence(
       safeParseJson(sc.resume_feedback) || safeParseJson(cand.resume_ai_feedback),
       String(sc.assessment_summary || cand.notes || "")
     );
-    const checklistSummary = extractSummaryText(
+    const checklistEv = extractStageEvidence(
       safeParseJson(sc.checklist_feedback) || safeParseJson(cand.checklist_ai_feedback)
     );
-    const situationsSummary = extractSummaryText(
+    const situationsEv = extractStageEvidence(
       safeParseJson(sc.situations_feedback) || safeParseJson(cand.situations_ai_feedback)
     );
-    const overallSummary = extractSummaryText(
+    const overallEv = extractStageEvidence(
       safeParseJson(sc.employer_overall_feedback) || safeParseJson(cand.ai_overall_summary)
     );
 
     const interviewSummariesText = [
-      `1. Скрининг резюме: балл ${resScore ?? "—"}/100. Саммари: ${resumeSummary || "Этап пройден."}`,
-      `2. Чек-лист / Анкета: балл ${chkScore ?? "—"}/100. Саммари: ${checklistSummary || "Этап пройден."}`,
-      `3. Ролевые ситуации: балл ${sitScore ?? "—"}/100. Саммари: ${situationsSummary || "Этап пройден."}`,
-      `4. Общая оценка интервью: средний балл ${ovrScore ?? "—"}/100. Заключение: ${overallSummary || "Успешно."}`,
+      `1. Скрининг резюме: балл ${resScore ?? "—"}/100. Саммари: ${resumeEv.fullText || "Этап пройден."}`,
+      `2. Чек-лист / Анкета: балл ${chkScore ?? "—"}/100. Саммари: ${checklistEv.fullText || "Этап пройден."}`,
+      `3. Ролевые ситуации: балл ${sitScore ?? "—"}/100. Саммари: ${situationsEv.fullText || "Этап пройден."}`,
+      `4. Общая оценка интервью: средний балл ${ovrScore ?? "—"}/100. Заключение: ${overallEv.fullText || "Успешно."}`,
     ].join("\n");
 
     const trainingSummariesText = (["professional", "product", "system"] as const)
       .map((k, idx) => {
         const st = stageMap[k];
-        return `${idx + 1}. Этап обучения «${st.label}»: статус ${st.passed ? "пройден" : "в процессе"}, балл ${st.score ?? "—"}/100. Саммари этапа: ${st.summary || "Тестирование и материал освоены."}`;
+        return `${idx + 1}. Этап обучения «${st.label}»: статус ${st.passed ? "пройден" : "в процессе"}, балл ${st.score ?? "—"}/100. Саммари этапа: ${st.fullText || "Тестирование и материал освоены."}`;
       })
       .join("\n");
 
@@ -182,11 +247,17 @@ export const handleEvaluateTrainingSummaryV2 = async (req: Request, res: Respons
 
     const promptKey = isProMax ? "training_summary_evaluation_promax" : "training_summary_evaluation";
     const promptData = await getProTalkPrompt(promptKey, undefined, isProMax);
-    const userPrefix = promptData.bot?.user_prefix || "{id}_RRschool";
-    const candPubId = await resolveCandidate6DigitPublicId(cand.id, db);
-    const chatId = await formatChatIdFromPrefix(userPrefix, candPubId, "RRschool");
+    const empPublicId = await resolveSummaryLauncherEmployerPublicId(db, req, body, cand, proj);
+    const rawBotPrefix = promptData.bot?.user_prefix || "{id}_RRreview";
+    const reviewSuffix =
+      rawBotPrefix.includes("_") && !rawBotPrefix.includes("RRschool")
+        ? rawBotPrefix.split("_").slice(1).join("_") || "RRreview"
+        : "RRreview";
+    const chatId = formatEmployerChatId(empPublicId, reviewSuffix);
 
-    const fallbackUserPrompt = `Кандидат: ${candName}
+    const fallbackUserPrompt = `Ты — ведущий HR-эксперт платформы «Робот Рекрутер». Проанализируй ВСЕ этапы кандидата (и этапы собеседования: резюме, анкета, ролевые ситуации; и этапы обучения: профессия, продукт, система) и сформируй развёрнутый итоговый отчёт для руководителя.
+
+Кандидат: ${candName}
 Должность: ${roleName}
 Компания: ${companyName}
 
@@ -196,21 +267,37 @@ ${interviewSummariesText}
 Саммари этапов обучения:
 ${trainingSummariesText}
 
-На основании только этих саммари сформируй итоговый отчет по обучению и отбору строго в JSON-формате (без капслока):
+Требования:
+- Обязательно дай развёрнутый общий вывод (4–6 связных предложений), объединяющий резюме, интервью и обучение.
+- Обязательно заполни подробный разбор по каждому из 6 этапов в массиве stage_breakdown (ключ: resume, checklist, situations, professional, product, system).
+- Без капслока, только подтверждённые факты, строго валидный JSON:
 {
   "score": 0..100,
   "data_completeness": 100,
   "verdict": "Краткий вердикт",
-  "summary": "Связный итоговый вывод по интервью и обучению (4-6 предложений)",
+  "summary": "Развёрнутый общий вывод по резюме, интервью и обучению (4-6 предложений)",
+  "interview_summary": {
+    "score": ${ovrScore ?? 0},
+    "verdict": "Краткий итог интервью",
+    "summary": "Подробное саммари по резюме, анкете и ситуациям (2-3 предложения)"
+  },
+  "stage_breakdown": [
+    {"key": "resume", "title": "Скрининг резюме", "score": ${resScore ?? 0}, "status": "оценка", "summary": "Вывод по резюме (2-3 предложения)", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "checklist", "title": "Чек-лист / Анкета", "score": ${chkScore ?? 0}, "status": "оценка", "summary": "Вывод по анкете", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "situations", "title": "Ролевые ситуации", "score": ${sitScore ?? 0}, "status": "оценка", "summary": "Вывод по кейсам", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "professional", "title": "Обучение: Профессия", "score": ${stageMap.professional.score ?? 0}, "status": "пройден", "summary": "Вывод по модулю Профессия", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "product", "title": "Обучение: Продукт", "score": ${stageMap.product.score ?? 0}, "status": "пройден", "summary": "Вывод по модулю Продукт", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "system", "title": "Обучение: Система", "score": ${stageMap.system.score ?? 0}, "status": "пройден", "summary": "Вывод по модулю Система", "strengths": ["..."], "gaps": ["..."]}
+  ],
   "completed_stages": ["Резюме", "Чек-лист", "Ситуации", "Профессия", "Продукт", "Система"],
   "missing_stages": [],
   "mastered_topics": ["Ключевая сильная компетенция 1", "Ключевая сильная компетенция 2"],
-  "weak_topics": ["Зона для внимания на адаптации"],
+  "weak_topics": ["Зона внимания или вопрос для проверки на старте"],
   "risks": [{"title": "Риск при наличии", "evidence": "Основание из саммари", "severity": "low"}],
   "red_flags": [],
-  "revision_plan": ["Рекомендация на первую неделю работы"],
-  "readiness": "Оценка готовности к самостоятельной работе",
-  "recommendation": "Итоговая рекомендация для руководителя"
+  "revision_plan": ["Рекомендация на первую неделю адаптации"],
+  "readiness": "Развёрнутая оценка готовности к самостоятельной работе",
+  "recommendation": "Итоговая управленческая рекомендация для руководителя"
 }`;
 
     const llmMessages = buildLlmMessagesFromPrompt(
@@ -221,110 +308,42 @@ ${trainingSummariesText}
         company_name: companyName,
         interview_summaries: interviewSummariesText,
         training_summaries: trainingSummariesText,
+        resume_score: resScore ?? "—",
+        checklist_score: chkScore ?? "—",
+        situations_score: sitScore ?? "—",
+        overall_score: ovrScore ?? "—",
+        prof_score: stageMap.professional.score ?? "—",
+        prod_score: stageMap.product.score ?? "—",
+        sys_score: stageMap.system.score ?? "—",
       },
       fallbackUserPrompt
     );
 
     let aiText = "";
     try {
-      aiText = await callProTalkLLM("school", llmMessages, chatId, undefined, undefined, promptKey, isProMax);
+      aiText = await callProTalkLLM("training_review", llmMessages, undefined, chatId, cand.project_id, promptKey, isProMax);
     } catch (err: any) {
       const failedJobId = storeFailedAiJob(err, "training_summary", req.body, cand.id);
       return res.status(502).json({
         ok: false,
         job_id: failedJobId,
+        candidate_id: cand.id,
         retryable: true,
         error: `Ошибка вызова нейросети: ${err?.message || "ИИ временно недоступен"}. Попробуйте повторить с RR ProMax.`,
       });
     }
 
-    const parsedRaw = tryParseLLMJson<any>(aiText);
-    const parsed = parsedRaw && typeof parsedRaw === "object" ? parsedRaw : {};
-    const stageScores = [stageMap.professional.score, stageMap.product.score, stageMap.system.score].filter(
-      (n): n is number => n !== null && Number.isFinite(n)
-    );
-    const avgTrainingScore =
-      stageScores.length > 0 ? Math.round(stageScores.reduce((a, b) => a + b, 0) / stageScores.length) : 85;
-
-    const rawScore =
-      parsed.score ??
-      parsed["балл"] ??
-      parsed["итоговый балл"] ??
-      parsed["оценка"];
-    const finalScore =
-      rawScore !== undefined && Number.isFinite(Number(rawScore))
-        ? Math.max(0, Math.min(100, Math.round(Number(rawScore))))
-        : avgTrainingScore;
-
-    const toStrList = (v: any): string[] =>
-      Array.isArray(v) ? v.map((x) => String(x || "").trim()).filter(Boolean) : [];
-
-    const masteredTopics = toStrList(
-      parsed.mastered_topics || parsed["сильные стороны"] || parsed["усвоенные темы"] || parsed["сильные_стороны"]
-    );
-    const weakTopics = toStrList(
-      parsed.weak_topics || parsed["зоны внимания"] || parsed["слабые темы"] || parsed["зоны_внимания"]
-    );
-    const revisionPlan = toStrList(
-      parsed.revision_plan || parsed["план адаптации"] || parsed["план повторения"] || parsed["рекомендации по адаптации"]
-    );
-    const recText = String(
-      parsed.recommendation || parsed["рекомендация"] || parsed["итоговая рекомендация"] || ""
-    ).trim();
-    const verdictText = String(
-      parsed.verdict ||
-        parsed["вердикт"] ||
-        (finalScore >= 85
-          ? "Рекомендован к выходу на работу"
-          : finalScore >= 70
-          ? "Успешно прошёл отбор и обучение"
-          : "Требует дополнительного внимания")
-    ).trim();
-
-    let summaryProse = String(
-      parsed.summary || parsed["общий вывод"] || parsed["резюме"] || parsed["вывод"] || ""
-    ).trim();
-    if (!summaryProse || summaryProse.startsWith("{")) {
-      const cleanRaw = !parsedRaw && aiText && !String(aiText).trim().startsWith("{") ? String(aiText).trim() : "";
-      if (cleanRaw) {
-        summaryProse = cleanRaw;
-      } else {
-        const parts: string[] = [
-          `Кандидат ${candName} успешно завершил этапы собеседования (средний балл интервью: ${ovrScore ?? "—"}/100) и корпоративного обучения (Профессия: ${stageMap.professional.score ?? "—"}/100, Продукт: ${stageMap.product.score ?? "—"}/100, Система: ${stageMap.system.score ?? "—"}/100).`,
-        ];
-        if (masteredTopics.length > 0) {
-          parts.push(`Подтверждённые сильные стороны: ${masteredTopics.slice(0, 3).join("; ")}.`);
-        }
-        if (weakTopics.length > 0) {
-          parts.push(`Зоны внимания при адаптации: ${weakTopics.slice(0, 2).join("; ")}.`);
-        }
-        if (recText) {
-          parts.push(recText);
-        }
-        summaryProse = parts.join(" ");
-      }
-    }
-
-    const structuredReport = {
-      score: finalScore,
-      data_completeness: Number.isFinite(Number(parsed.data_completeness)) ? Math.round(Number(parsed.data_completeness)) : 100,
-      verdict: verdictText,
-      summary: summaryProse,
-      completed_stages: toStrList(parsed.completed_stages).length > 0
-        ? toStrList(parsed.completed_stages)
-        : ["Резюме", "Чек-лист", "Ситуации", "Профессия", "Продукт", "Система"],
-      missing_stages: toStrList(parsed.missing_stages),
-      mastered_topics: masteredTopics,
-      weak_topics: weakTopics,
-      risks: Array.isArray(parsed.risks) ? parsed.risks : [],
-      red_flags: Array.isArray(parsed.red_flags) ? parsed.red_flags : [],
-      revision_plan: revisionPlan,
-      readiness: String(
-        parsed.readiness || parsed["готовность"] || "Кандидат готов к выполнению рабочих задач по стандартам компании."
-      ).trim(),
-      recommendation:
-        recText || "Рекомендуется согласовать дату выхода и план адаптации на первую неделю.",
-    };
+    const { finalScore, structuredReport } = normalizeTrainingSummaryResponse(aiText, {
+      candName,
+      ovrScore: ovrScore != null ? Number(ovrScore) : null,
+      resScore: resScore != null ? Number(resScore) : null,
+      chkScore: chkScore != null ? Number(chkScore) : null,
+      sitScore: sitScore != null ? Number(sitScore) : null,
+      resumeEv,
+      checklistEv,
+      situationsEv,
+      stageMap,
+    });
 
     const sourceHash = crypto
       .createHash("sha1")
@@ -332,6 +351,7 @@ ${trainingSummariesText}
       .digest("hex")
       .slice(0, 16);
 
+    const generatedAtIso = new Date().toISOString();
     const feedbackJsonStr = JSON.stringify(structuredReport);
     const candFeedbackStr = JSON.stringify({
       score: structuredReport.score,
@@ -341,20 +361,59 @@ ${trainingSummariesText}
       recommendation: structuredReport.recommendation,
     });
 
+    // Ensure canonical UUID candidate_id row without split legacy public_id shadows
+    if (cand.public_id && String(cand.public_id) !== String(cand.id)) {
+      const legacyPubRow = await db.get(
+        `SELECT id FROM candidate_scores WHERE candidate_id = ? LIMIT 1`,
+        [String(cand.public_id)]
+      );
+      if (legacyPubRow) {
+        const canonicalRow = await db.get(
+          `SELECT id FROM candidate_scores WHERE candidate_id = ? LIMIT 1`,
+          [cand.id]
+        );
+        if (!canonicalRow) {
+          await db.run(
+            `UPDATE candidate_scores SET candidate_id = ? WHERE id = ?`,
+            [cand.id, legacyPubRow.id]
+          );
+        }
+      }
+    }
+
     await db.run(
       `INSERT INTO candidate_scores (
         candidate_id, training_employer_feedback, training_candidate_feedback,
         training_summary_score, training_summary_generated_at, training_summary_source_hash, updated_at
-      ) VALUES (?, ?, ?, ?, NOW(), ?, NOW())
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (candidate_id) DO UPDATE SET
         training_employer_feedback = EXCLUDED.training_employer_feedback,
         training_candidate_feedback = EXCLUDED.training_candidate_feedback,
         training_summary_score = EXCLUDED.training_summary_score,
-        training_summary_generated_at = NOW(),
+        training_summary_generated_at = EXCLUDED.training_summary_generated_at,
         training_summary_source_hash = EXCLUDED.training_summary_source_hash,
-        updated_at = NOW()`,
-      [cand.id, feedbackJsonStr, candFeedbackStr, String(finalScore), sourceHash]
+        updated_at = EXCLUDED.updated_at`,
+      [cand.id, feedbackJsonStr, candFeedbackStr, String(finalScore), generatedAtIso, sourceHash, generatedAtIso]
     );
+
+    // Authoritative readback from PostgreSQL so caller receives verified DB truth
+    const persistedRow = await db.get(
+      `SELECT training_employer_feedback, training_candidate_feedback, training_summary_score,
+              training_summary_generated_at, training_summary_source_hash
+       FROM candidate_scores
+       WHERE candidate_id = ?
+       LIMIT 1`,
+      [cand.id]
+    );
+    if (!persistedRow || !persistedRow.training_employer_feedback) {
+      throw new Error("Не удалось подтвердить сохранение итогового отчёта в базе данных.");
+    }
+
+    const persistedFeedback = safeParseJson(persistedRow.training_employer_feedback) || structuredReport;
+    const persistedCandFeedback = safeParseJson(persistedRow.training_candidate_feedback) || undefined;
+    const persistedScore =
+      persistedRow.training_summary_score != null ? Number(persistedRow.training_summary_score) : finalScore;
+    const persistedGeneratedAt = persistedRow.training_summary_generated_at || generatedAtIso;
 
     const jobId = `job-tsum-${Date.now()}`;
     candidateAiJobStore.set(jobId, {
@@ -362,18 +421,25 @@ ${trainingSummariesText}
       candidate_id: cand.id,
       task_type: "training_summary",
       status: isProMax ? "fallback_succeeded" : "primary_succeeded",
-      result: structuredReport,
+      result: persistedFeedback,
       payload: req.body,
     });
 
     return res.json({
       ok: true,
+      persisted_in_db: true,
       job_id: jobId,
       status: isProMax ? "fallback_succeeded" : "primary_succeeded",
       terminal: true,
-      score: finalScore,
-      training_employer_feedback: structuredReport,
-      report: structuredReport,
+      chat_id: chatId,
+      score: persistedScore,
+      training_summary_score: persistedScore,
+      training_summary_generated_at: persistedGeneratedAt,
+      training_summary_source_hash: persistedRow.training_summary_source_hash || sourceHash,
+      generated_at: persistedGeneratedAt,
+      training_employer_feedback: persistedFeedback,
+      training_candidate_feedback: persistedCandFeedback,
+      report: persistedFeedback,
     });
   } catch (err: any) {
     console.error("[evaluate-training-summary-v2 Error]:", err);

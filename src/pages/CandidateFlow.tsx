@@ -19,6 +19,7 @@ import CandidateSystemBlock from "@/components/CandidateSystemBlock";
 import CandidateOnboardingBlock from "@/components/CandidateOnboardingBlock";
 import CandidateVacancyBlock from "@/components/CandidateVacancyBlock";
 import { CandidateFieldsEditorBlock } from "@/components/CandidateFieldsEditorBlock";
+import CandidateServiceReviewBlock from "@/components/reviews/CandidateServiceReviewBlock";
 import AcademyModal from "@/components/AcademyModal";
 import { useAIWait } from "@/components/AIWaitProvider";
 import NotificationsBell from "@/components/NotificationsBell";
@@ -35,6 +36,7 @@ import { getCandidateSession, saveCandidateSession, clearCandidateSession } from
 import { resizeToWebP, cropToSquareWebP } from "@/lib/imageResize";
 import { exportCertificateToPdf } from "@/lib/certificatePdf";
 import { getUploadService } from "@/services/FileUploadService";
+import CandidateCertificateContractFlow from "@/components/contracts/candidate/CandidateCertificateContractFlow";
 import {
   FileText,
   Upload,
@@ -1193,7 +1195,7 @@ export default function CandidateFlow() {
         description: `Фото профиля кандидата ${nameClean} (квадратное кадрирование)`,
         onProgress: (pct) => setAvatarUploadProgress(Math.max(35, Math.min(95, pct))),
       });
-      avatarUrl = res.url || res.original_url || "";
+      avatarUrl = res.original_url || res.url || "";
 
       if (!avatarUrl) {
         throw new Error("Не удалось получить ссылку на загруженное фото");
@@ -3832,6 +3834,17 @@ export default function CandidateFlow() {
             >
               Открыть персональный курс ИИ-обучения <ArrowRight className="w-5 h-5" />
             </button>
+
+            {(interviewPassedStrict || ["interview_success", "training", "professional", "product", "systems", "certified"].includes(effectiveStage)) && (
+              <div className="text-left">
+                <CandidateServiceReviewBlock
+                  candidateName={candidate?.fullName || candidate?.name || null}
+                  candidateId={candidate?.id || candidate?.publicId || null}
+                  activeTheme={activeCompanyTheme}
+                  context="interview"
+                />
+              </div>
+            )}
           </Reveal>
         )}
 
@@ -4341,6 +4354,24 @@ export default function CandidateFlow() {
               >
                 {certUnlocked ? (isExportingCertPdf ? "Создание PDF…" : "Сохранить сертификат в PDF") : "Сертификат недоступен"}
               </button>
+
+              {certUnlocked && (
+                <CandidateCertificateContractFlow
+                  companyId={companyFull?.id || (project as any)?.companyId || (project as any)?.company_id}
+                  companyData={companyFull}
+                  candidate={candidate}
+                  vacancy={project}
+                />
+              )}
+
+              {certUnlocked && (
+                <CandidateServiceReviewBlock
+                  candidateName={candidate?.fullName || candidate?.name || null}
+                  candidateId={candidate?.id || candidate?.publicId || null}
+                  activeTheme={activeCompanyTheme}
+                  context="certificate"
+                />
+              )}
 
               {certUnlocked && (
                 <button

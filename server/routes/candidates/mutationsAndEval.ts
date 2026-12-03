@@ -13,6 +13,8 @@ import {
   extractStandardFieldsFromCandidateRow,
   extractCustomFieldsFromCandidateRow,
 } from "../../../src/lib/candidateFields";
+import { extractRequestOriginUrl, buildEmployerCrmUrl } from "../../services/telegram";
+import { rememberCandidateOriginDomain } from "../../services/telegramRich/core/landingLinks";
 
 export const mutationsAndEvalRouter = Router();
 
@@ -101,6 +103,11 @@ mutationsAndEvalRouter.post("/candidates", async (req: Request, res: Response) =
       ]
     );
 
+    const originDomain = extractRequestOriginUrl(req);
+    if (originDomain) {
+      await rememberCandidateOriginDomain(db, candId, originDomain);
+    }
+
     const newCand = {
       id: candId,
       public_id: nextPubId,
@@ -130,29 +137,60 @@ mutationsAndEvalRouter.post("/candidates", async (req: Request, res: Response) =
     );
 
     try {
+      const {
+        loadCandidateRichSnapshot,
+        buildNewCandidateRichPayload,
+        buildNewCandidateBellMeta,
+        sendVacancyTelegramRichNotification,
+      } = await import("../../services/telegramRich");
+
+      const snap = await loadCandidateRichSnapshot(db, {
+        candidateOrId: { ...newCand, id: candId, public_id: nextPubId },
+        projectId: targetProjectId,
+        projRow,
+        includeAvatar: false,
+        includeResumeMedia: true,
+        includeAudioMedia: false,
+        originDomain,
+      });
+
       const { dispatchVacancyBellAndPushToResponsibles } = await import(
         "../../services/notifications/vacancyResponsiblesResolver"
       );
+      const bellMeta = buildNewCandidateBellMeta(
+        snap,
+        buildEmployerCrmUrl(null, nextPubId, snap.originDomain),
+        registeredVia === "telegram" ? "Telegram" : "Email-форма"
+      );
+
       const { primaryLink } = await dispatchVacancyBellAndPushToResponsibles(db, {
         projectId: targetProjectId,
         projRow: projRow,
         eventKey: "new_candidate",
         kind: "new_candidate",
-        title: `Новый отклик: ${candidateFullName}`,
-        body: `Вакансия «${targetRoleName}». Новый кандидат в системе.`,
-        linkBuilder: (pub) => `/emp${pub}/crm?candidate=${encodeURIComponent(String(nextPubId))}`,
-        meta: { candidate_id: String(nextPubId), project_id: targetProjectId },
+        title: `Новый отклик: ${snap.fullName}`,
+        body: `Компания «${snap.links.companyName}», вакансия «${snap.links.vacancyName}». Новый кандидат в системе.`,
+        linkBuilder: (pub) => buildEmployerCrmUrl(pub, nextPubId, snap.originDomain),
+        meta: bellMeta,
       });
+
       if (targetProjectId) {
-        const { sendVacancyTelegramNotification } = await import("../../services/telegram");
-        await sendVacancyTelegramNotification(
+        await sendVacancyTelegramRichNotification(
           db,
           String(targetProjectId),
-          `🔔 <b>Новый кандидат!</b>\n👤 ${candidateFullName}\n💼 Вакансия: ${targetRoleName}`,
+          (primaryEmpPub) => {
+            const crmUrl = primaryEmpPub
+              ? buildEmployerCrmUrl(primaryEmpPub, nextPubId, snap.originDomain)
+              : primaryLink;
+            return buildNewCandidateRichPayload(
+              snap,
+              crmUrl,
+              registeredVia === "telegram" ? "Telegram" : "Email-форма"
+            );
+          },
           {
             eventKey: "new_candidate",
             dedupKey: `new_cand_${nextPubId}`,
-            button: { text: "👤 Открыть кандидата в CRM", url: primaryLink },
           }
         );
       }

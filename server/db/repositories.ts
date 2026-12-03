@@ -614,9 +614,31 @@ export async function saveCandidateToProTalkDB(db: PgDBWrapper, cand: any) {
 
     const custJson = cand.custom_fields || cand.custom_fields_json || existing?.custom_fields_json || null;
     const custStr = custJson ? (typeof custJson === "object" ? JSON.stringify(custJson) : String(custJson)) : null;
+    let existingDataObj: Record<string, any> = {};
+    if (existing?.data_json) {
+      try {
+        existingDataObj =
+          typeof existing.data_json === "string"
+            ? JSON.parse(existing.data_json)
+            : existing.data_json || {};
+      } catch {}
+    }
     const { data_json: _cdj1, dataJson: _cdj2, ...cleanCand } = cand || {};
-    const rawDataJson =
-      typeof cand.data_json === "string" ? cand.data_json : cand.data_json ? JSON.stringify(cand.data_json) : JSON.stringify(cleanCand);
+    let incomingDataObj: Record<string, any> = {};
+    if (typeof cand.data_json === "string") {
+      try {
+        incomingDataObj = JSON.parse(cand.data_json);
+      } catch {}
+    } else if (cand.data_json && typeof cand.data_json === "object") {
+      incomingDataObj = cand.data_json;
+    } else if (cand.dataJson && typeof cand.dataJson === "object") {
+      incomingDataObj = cand.dataJson;
+    }
+    const rawDataJson = JSON.stringify({
+      ...existingDataObj,
+      ...cleanCand,
+      ...incomingDataObj,
+    });
 
     const rawOverall = cand.scores?.overallScore ?? cand.overall_score ?? cand.score ?? null;
     const intScore = rawOverall !== null && rawOverall !== undefined && rawOverall !== "" ? toBigIntOrNull(rawOverall) : null;

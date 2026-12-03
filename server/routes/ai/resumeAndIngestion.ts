@@ -29,8 +29,15 @@ import {
   buildLlmMessagesFromPrompt,
   storeFailedAiJob,
   persistCandidateAfterResume,
+  normalizeAiFlags,
+  parseAntiAiFlag,
+  resolveBlockAntiAiFlag,
+  stripAiDetectionFromPromptText,
 } from "../../aiHelpers/common";
 import { resolveIngestFileUrlAndType } from "../../aiHelpers/documentAndVoice";
+import { extractRequestOriginUrl } from "../../services/telegram";
+import { resolveDirectFileUrl } from "../../services/telegramRich/media/storageResolver";
+import { rememberCandidateOriginDomain } from "../../services/telegramRich/core/landingLinks";
 
 export const resumeAndIngestionRouter = Router();
 
@@ -64,7 +71,14 @@ export const handleScreenResume = async (req: Request, res: Response) => {
     let projRow: any = null;
 
     const cand = candidate_id && db ? await findCandidateRow(db, candidate_id) : null;
-    if (cand && !text) text = String(cand.resume_text || "").trim();
+    if (cand) {
+      const candTxt = String(cand.resume_text || "").trim();
+      const incomingIsOnlyUrlOrStub =
+        !text || (text.length < 220 && (/^https?:\/\/\S+$/i.test(text) || /^файл с резюме загружен/i.test(text)));
+      if (incomingIsOnlyUrlOrStub && candTxt.length > text.length) {
+        text = candTxt;
+      }
+    }
 
     let pid = project_id || cand?.project_id;
     if (!pid && candidate_id && db) {
@@ -106,17 +120,17 @@ export const handleScreenResume = async (req: Request, res: Response) => {
       }
     } catch {}
 
-    const antiAiEnabled =
-      reqAntiAi !== undefined
-        ? Boolean(reqAntiAi)
-        : Boolean(
-            blkRow?.anti_ai_enabled ||
-              parsedBlk?.anti_ai_enabled ||
-              parsedSettings?.anti_ai_enabled ||
-              /Защита от нейросетей/i.test(employerWishes)
-          );
-
     const isDemo = Boolean(demo_user_id && !candidate_id && !is_preview);
+    const dbAntiAi = resolveBlockAntiAiFlag({
+      row: blkRow,
+      parsedPayload: parsedBlk,
+      parsedSettings,
+      wishes: employerWishes,
+    });
+    const parsedReqAntiAi = parseAntiAiFlag(reqAntiAi);
+    const antiAiEnabled =
+      (Boolean(is_preview) || isDemo) && parsedReqAntiAi !== undefined ? parsedReqAntiAi : dbAntiAi;
+
     let customDefs: CandidateCustomFieldDef[] = [];
     if (req.body?.custom_fields_config) {
       customDefs = parseVacancyCandidateFieldsConfig(req.body.custom_fields_config).customFields;
@@ -130,6 +144,7 @@ export const handleScreenResume = async (req: Request, res: Response) => {
     const extractionPromptSegment = buildResumeExtractionPromptSegment(customDefs);
     const baseKey = isDemo ? "demo_resume_screening" : "candidate_evaluation";
     const promptKey = isProMax ? `${baseKey}_promax` : baseKey;
+    const antiAiJsonFields = antiAiEnabled ? `"raw_score":0..100,"ai_detected":boolean,` : "";
     const promptData = await getProTalkPrompt(
       promptKey,
       `Ты — HR-эксперт платформы «Робот Рекрутер». Оцени резюме кандидата на должность "{{title}}".
@@ -142,7 +157,7 @@ export const handleScreenResume = async (req: Request, res: Response) => {
 Резюме кандидата:
 {{resume_text}}
 
-Верни строго JSON: {"score":0..100,"raw_score":0..100,"ai_detected":boolean,"summary":string (3-4 предложения для кандидата),"strengths":string[] (2-5),"gaps":string[] (2-5),"standard_fields":{...},"custom_fields":{...}}`,
+Верни строго JSON без капслока: {"score":0..100,${antiAiJsonFields}"summary":string (3-4 предложения),"strengths":string[] (2-5),"gaps":string[] (2-5),"green_flags":[{"title":string,"evidence":string}],"red_flags":[{"title":string,"evidence":string,"severity":"high"}],"risks":[{"title":string,"evidence":string,"severity":"low"|"medium"|"high"}],"standard_fields":{...},"custom_fields":{...}}`,
       isProMax
     );
 
@@ -153,7 +168,7 @@ ${vacancy_text ? `Вакансия:\n${String(vacancy_text).slice(0, 3000)}\n` :
 Резюме кандидата:
 ${text.slice(0, 10000)}
 
-Верни строго JSON: {"score":0..100,"raw_score":0..100,"ai_detected":boolean,"summary":string,"strengths":string[],"gaps":string[],"standard_fields":{...},"custom_fields":{...}}`;
+Верни строго JSON без капслока: {"score":0..100,${antiAiJsonFields}"summary":string,"strengths":string[],"gaps":string[],"green_flags":[{"title":string,"evidence":string}],"red_flags":[{"title":string,"evidence":string,"severity":"high"}],"risks":[{"title":string,"evidence":string,"severity":"low"|"medium"|"high"}],"standard_fields":{...},"custom_fields":{...}}`;
 
     const llmMessages = buildLlmMessagesFromPrompt(
       promptData,
@@ -167,16 +182,30 @@ ${text.slice(0, 10000)}
       fallbackMsg
     );
 
+    if (!antiAiEnabled) {
+      for (const msg of llmMessages) {
+        if (msg && typeof msg.content === "string") {
+          msg.content = stripAiDetectionFromPromptText(msg.content);
+        }
+      }
+    }
+
     const lastMsg = llmMessages[llmMessages.length - 1];
     lastMsg.content += `\n\n${extractionPromptSegment}`;
+    lastMsg.content += `\n\nДополнительно обязательно включи в JSON массивы "green_flags" ([{title, evidence}]), "red_flags" ([{title, evidence, severity}]) и "risks" ([{title, evidence, severity}]) без капслока.`;
     if (employerWishes) {
-      lastMsg.content += `\n\nДополнительные указания работодателя:\n${employerWishes}`;
+      const cleanedWishes = antiAiEnabled ? employerWishes : stripAiDetectionFromPromptText(employerWishes);
+      if (cleanedWishes) {
+        lastMsg.content += `\n\nДополнительные указания работодателя:\n${cleanedWishes}`;
+      }
     }
     if (antiAiEnabled) {
       lastMsg.content += `\n\nПравило защиты от нейросетей (включено работодателем):
 Проанализируй текст резюме на признаки генерации нейросетью.
 Добавь в JSON поля "ai_detected": boolean и "raw_score": 0..100.
 Если обнаружено использование нейросети ("ai_detected": true), снизь score ровно в 2 раза (score = Math.round(raw_score / 2)) и укажи это в summary и gaps.`;
+    } else {
+      lastMsg.content += `\n\nПроверка на использование нейросетей отключена работодателем: не проверяй и не оценивай резюме на признаки генерации ИИ, не добавляй ai_detected и не снижай баллы за стиль текста.`;
     }
 
     let chatId = "";
@@ -237,9 +266,9 @@ ${text.slice(0, 10000)}
         : rawParsedScore;
 
     const aiDetected = Boolean(antiAiEnabled && (obj?.ai_detected === true || detectAiTextHeuristic(text)));
-    let summary = obj?.summary ? String(obj.summary).slice(0, 1500) : `Резюме кандидата обработано на ${score}%.`;
-    const strengths = Array.isArray(obj?.strengths) ? obj.strengths.slice(0, 8).map((s: any) => String(s).slice(0, 300)) : ["Предоставлены данные о кандидате"];
-    const gaps = Array.isArray(obj?.gaps) ? obj.gaps.slice(0, 8).map((s: any) => String(s).slice(0, 300)) : ["Рекомендуется добавить детальный опыт и проекты"];
+    let summary = obj?.summary ? String(obj.summary).slice(0, 16000) : `Резюме кандидата обработано на ${score}%.`;
+    const strengths = Array.isArray(obj?.strengths) ? obj.strengths.slice(0, 20).map((s: any) => String(s).slice(0, 1500)) : ["Предоставлены данные о кандидате"];
+    const gaps = Array.isArray(obj?.gaps) ? obj.gaps.slice(0, 20).map((s: any) => String(s).slice(0, 1500)) : ["Рекомендуется добавить детальный опыт и проекты"];
 
     if (aiDetected) {
       const baseScore = obj?.raw_score !== undefined ? rawParsedScore : (score > 0 ? score : rawParsedScore);
@@ -261,19 +290,30 @@ ${text.slice(0, 10000)}
       customDefs
     );
 
+    const greenFlags = normalizeAiFlags(obj?.green_flags);
+    const redFlags = normalizeAiFlags(obj?.red_flags, { defaultSeverity: "high" });
+    const risks = normalizeAiFlags(obj?.risks, { defaultSeverity: "medium" });
+    const incomingRawUrl = String(req.body?.resume_url || req.body?.resumeUrl || "").trim();
+    const resolvedIncomingUrl =
+      db && incomingRawUrl ? (await resolveDirectFileUrl(db, incomingRawUrl)) || incomingRawUrl : incomingRawUrl;
+
     const resultPayload = {
       score,
       raw_score: rawParsedScore,
       ai_detected: aiDetected,
       anti_ai_enabled: antiAiEnabled,
-      summary: summary.slice(0, 1500),
+      summary: summary.slice(0, 16000),
       strengths,
       gaps,
+      green_flags: greenFlags,
+      red_flags: redFlags,
+      risks,
       standard_fields: mergedFields.standard_fields,
       custom_fields: mergedFields.custom_fields,
       custom_fields_defs: customDefs,
     };
 
+    const originDomain = extractRequestOriginUrl(req);
     if (db) {
       try {
         if (title && !is_preview && !isDemo) {
@@ -293,7 +333,8 @@ ${text.slice(0, 10000)}
               resultPayload,
               mergedFields,
               customDefs,
-              incomingResumeUrl: String(req.body?.resume_url || req.body?.resumeUrl || "").trim(),
+              incomingResumeUrl: resolvedIncomingUrl,
+              originDomain,
             });
           }
         }
@@ -567,11 +608,15 @@ resumeAndIngestionRouter.post("/ai-ingest-document", async (req: Request, res: R
             [String(candId), String(candId), cleanCandId, cleanCandId]
           );
           if (cand) {
-            const host = req.get("x-forwarded-host") || req.get("host") || "localhost:3000";
-            const proto = req.get("x-forwarded-proto") || req.protocol || "https";
-            let fullUploadedFileUrl = directFileUrl || file_url || "";
+            const originDomain = extractRequestOriginUrl(req);
+            if (originDomain) {
+              await rememberCandidateOriginDomain(db, cand, originDomain);
+            }
+            const resolvedCdn = await resolveDirectFileUrl(db, directFileUrl || file_url);
+            let fullUploadedFileUrl = resolvedCdn || directFileUrl || file_url || "";
             if (fullUploadedFileUrl && fullUploadedFileUrl.startsWith("/")) {
-              fullUploadedFileUrl = `${proto}://${host}${fullUploadedFileUrl}`;
+              const baseOrigin = originDomain || "https://hr-rr.ru";
+              fullUploadedFileUrl = `${baseOrigin}${fullUploadedFileUrl}`;
             }
 
             const textExtracted = extractFieldsFromResumeText(finalText, [], { uploadedFileUrl: fullUploadedFileUrl || undefined });

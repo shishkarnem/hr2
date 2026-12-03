@@ -6,6 +6,7 @@ import DetailsModal from "@/components/admin/DetailsModal";
 import { ClientLimitsEditor } from "./ClientLimitsEditor";
 import { EntityKind, EntityLink, OMIT_KEYS, RU_LABELS } from "./adminConfig";
 import { ADMIN_PAGE_SIZE, InfiniteScrollTrigger } from "./PaginationControls";
+import { formatAdminTransaction } from "../transactions/transactionFormatters";
 
 export function EntityModal({
   entity,
@@ -199,12 +200,16 @@ function ClientLinkedTabs({ employerId }: { employerId: string }) {
           ) : (
             <>
               {txs.map((t) => {
-                let target: React.ReactNode = t.note || "—";
+                const fmt = formatAdminTransaction(t);
+                let target: React.ReactNode = fmt.primaryNote;
                 if (t.ref_table === "projects" && t.ref_id && projMap[t.ref_id]) {
                   target = (
-                    <EntityLink kind="project" id={t.ref_id}>
-                      Вакансия: {projMap[t.ref_id].role_name || `#${projMap[t.ref_id].public_id}`}
-                    </EntityLink>
+                    <span className="break-words">
+                      <EntityLink kind="project" id={t.ref_id}>
+                        Вакансия: {projMap[t.ref_id].role_name || `#${projMap[t.ref_id].public_id}`}
+                      </EntityLink>
+                      {fmt.primaryNote !== "—" ? ` · ${fmt.primaryNote}` : ""}
+                    </span>
                   );
                 } else if (t.ref_table === "candidates" && t.ref_id && candMap[t.ref_id]) {
                   const c = candMap[t.ref_id];
@@ -230,12 +235,21 @@ function ClientLinkedTabs({ employerId }: { employerId: string }) {
                   >
                     <div className="min-w-0 space-y-1">
                       <div className="text-white font-medium break-words">{target}</div>
+                      {fmt.secondaryNote && (
+                        <div className="text-sm text-slate-300 break-words">{fmt.secondaryNote}</div>
+                      )}
                       <div className="text-sm text-slate-300">
-                        {t.created_at ? new Date(t.created_at).toLocaleString() : ""} · {t.type}
+                        {t.created_at ? new Date(t.created_at).toLocaleString() : ""} · {fmt.typeLabel}
+                        {fmt.typeSubLabel ? ` · ${fmt.typeSubLabel}` : ""}
                       </div>
                     </div>
-                    <div className="font-mono font-bold text-[#E7C768] text-sm shrink-0">
-                      {t.amount_rr} RR
+                    <div className="text-left sm:text-right shrink-0">
+                      <div className="font-mono font-bold text-[#E7C768] text-sm">
+                        {fmt.amountDisplay}
+                      </div>
+                      {fmt.amountSubLabel && (
+                        <div className="text-sm text-white/90">{fmt.amountSubLabel}</div>
+                      )}
                     </div>
                   </div>
                 );

@@ -148,3 +148,39 @@ export function resolveLandingVisitorChatId(): string {
     return `${Math.floor(1 + Math.random() * 9)}${Math.floor(Math.random() * 10000000000).toString().padStart(10, "0")}`;
   }
 }
+
+export function parseAntiAiFlag(raw: unknown): boolean | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw !== 0 : undefined;
+  if (typeof raw === "string") {
+    const s = raw.trim().toLowerCase();
+    if (!s || s === "null" || s === "undefined") return undefined;
+    if (["0", "0.0", "false", "f", "off", "no", "нет", "выкл"].includes(s)) return false;
+    if (["1", "1.0", "true", "t", "on", "yes", "да", "вкл"].includes(s)) return true;
+  }
+  return Boolean(raw);
+}
+
+export function resolveBlockAntiAiFlag(
+  row?: any,
+  parsedPayload?: any,
+  parsedSettings?: any,
+  wishes?: string | null,
+  defaultValue = false
+): boolean {
+  const fromRow = parseAntiAiFlag(row?.anti_ai_enabled);
+  if (fromRow !== undefined) return fromRow;
+
+  const fromSettings = parseAntiAiFlag(parsedSettings?.anti_ai_enabled);
+  if (fromSettings !== undefined) return fromSettings;
+
+  const fromPayload = parseAntiAiFlag(parsedPayload?.anti_ai_enabled);
+  if (fromPayload !== undefined) return fromPayload;
+
+  if (wishes && /Защита от нейросетей/i.test(String(wishes))) {
+    return true;
+  }
+  return defaultValue;
+}
+

@@ -361,6 +361,154 @@ export function isChannelEnabledForEvent(
   return true;
 }
 
+export interface VacancyNotificationsConfigServer {
+  custom_enabled: boolean;
+  telegram_user_ids: string;
+  telegram_group_ids: string;
+  telegram_channel_ids: string;
+  channels: {
+    bell: boolean;
+    telegram: boolean;
+    push: boolean;
+  };
+  events: Record<string, boolean>;
+  event_channels: Record<string, EventChannelMatrix>;
+}
+
+const VACANCY_SCOPED_EVENTS = [
+  "new_candidate",
+  "interview_stages",
+  "interview_reject",
+  "interview_success",
+  "training_progress",
+  "certificate_ready",
+  "low_vacancy_limits",
+] as const;
+
+export function parseVacancyNotificationsConfig(
+  raw: any,
+  fallbackProfileConfig?: NormalizedNotificationsConfig | null
+): VacancyNotificationsConfigServer {
+  const base = fallbackProfileConfig || buildDefaultNotificationsConfig("employer");
+  let parsed: any = {};
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = {};
+    }
+  } else if (raw && typeof raw === "object") {
+    parsed = raw;
+  }
+
+  const customEnabled = Boolean(parsed?.custom_enabled);
+  if (!customEnabled) {
+    const events: Record<string, boolean> = {};
+    const event_channels: Record<string, EventChannelMatrix> = {};
+    for (const key of VACANCY_SCOPED_EVENTS) {
+      const mat = base.event_channels?.[key] || { bell: true, telegram: true, push: true };
+      const tg = typeof base.events?.[key] === "boolean" ? Boolean(base.events[key]) && Boolean(mat.telegram) : Boolean(mat.telegram);
+      event_channels[key] = {
+        bell: Boolean(mat.bell),
+        telegram: tg,
+        push: Boolean(mat.push),
+      };
+      events[key] = tg;
+    }
+    return {
+      custom_enabled: false,
+      telegram_user_ids: String(parsed?.telegram_user_ids ?? "").trim(),
+      telegram_group_ids: String(parsed?.telegram_group_ids ?? "").trim(),
+      telegram_channel_ids: String(parsed?.telegram_channel_ids ?? "").trim(),
+      channels: {
+        bell: Boolean(base.channels.bell),
+        telegram: Boolean(base.channels.telegram),
+        push: Boolean(base.channels.push),
+      },
+      events,
+      event_channels,
+    };
+  }
+
+  const channels = {
+    bell: parsed?.channels?.bell !== undefined ? Boolean(parsed.channels.bell) : Boolean(base.channels.bell),
+    telegram: parsed?.channels?.telegram !== undefined ? Boolean(parsed.channels.telegram) : Boolean(base.channels.telegram),
+    push: parsed?.channels?.push !== undefined ? Boolean(parsed.channels.push) : Boolean(base.channels.push),
+  };
+
+  const events: Record<string, boolean> = {};
+  const event_channels: Record<string, EventChannelMatrix> = {};
+
+  for (const key of VACANCY_SCOPED_EVENTS) {
+    const defMat = base.event_channels?.[key] || { bell: true, telegram: true, push: true };
+    let incMat = parsed?.event_channels?.[key];
+    let hasLegacyEvBool = parsed?.events && typeof parsed.events[key] === "boolean";
+    let legacyEvVal = hasLegacyEvBool ? Boolean(parsed.events[key]) : undefined;
+
+    if ((key === "interview_reject" || key === "interview_success") && !incMat && !hasLegacyEvBool) {
+      if (parsed?.event_channels?.interview_passed) incMat = parsed.event_channels.interview_passed;
+      if (parsed?.events && typeof parsed.events.interview_passed === "boolean") {
+        hasLegacyEvBool = true;
+        legacyEvVal = Boolean(parsed.events.interview_passed);
+      }
+    }
+    if (key === "certificate_ready" && !incMat && !hasLegacyEvBool) {
+      if (parsed?.event_channels?.test_passed) incMat = parsed.event_channels.test_passed;
+      if (parsed?.events && typeof parsed.events.test_passed === "boolean") {
+        hasLegacyEvBool = true;
+        legacyEvVal = Boolean(parsed.events.test_passed);
+      }
+    }
+
+    const hasMatTg = incMat && typeof incMat.telegram === "boolean";
+    const tgVal =
+      hasLegacyEvBool && hasMatTg
+        ? Boolean(legacyEvVal) && Boolean(incMat.telegram)
+        : hasMatTg
+        ? Boolean(incMat.telegram)
+        : hasLegacyEvBool
+        ? Boolean(legacyEvVal)
+        : Boolean(defMat.telegram);
+
+    event_channels[key] = {
+      bell: incMat?.bell !== undefined ? Boolean(incMat.bell) : Boolean(defMat.bell),
+      telegram: tgVal,
+      push: incMat?.push !== undefined ? Boolean(incMat.push) : Boolean(defMat.push),
+    };
+    events[key] = tgVal;
+  }
+
+  return {
+    custom_enabled: customEnabled,
+    telegram_user_ids: String(parsed?.telegram_user_ids ?? "").trim(),
+    telegram_group_ids: String(parsed?.telegram_group_ids ?? "").trim(),
+    telegram_channel_ids: String(parsed?.telegram_channel_ids ?? "").trim(),
+    channels,
+    events,
+    event_channels,
+  };
+}
+
+export function isVacancyChannelEnabledForEvent(
+  vacCfg: VacancyNotificationsConfigServer,
+  eventKey: string,
+  channel: NotificationChannel
+): boolean {
+  if (!vacCfg?.channels?.[channel]) return false;
+  if (!eventKey) return true;
+  if (channel === "telegram") {
+    const hasMat = vacCfg.event_channels?.[eventKey] && typeof vacCfg.event_channels[eventKey].telegram === "boolean";
+    const hasEv = typeof vacCfg.events?.[eventKey] === "boolean";
+    if (hasMat && hasEv) return vacCfg.event_channels[eventKey].telegram && vacCfg.events[eventKey];
+    if (hasMat) return vacCfg.event_channels[eventKey].telegram;
+    if (hasEv) return vacCfg.events[eventKey];
+    return true;
+  }
+  const mat = vacCfg.event_channels?.[eventKey];
+  if (mat && typeof mat[channel] === "boolean") return mat[channel];
+  return true;
+}
+
 export function mapNotificationKindToEventKey(kind: string, role: NotificationOwnerRole): string | null {
   const k = String(kind || "").toLowerCase();
   if (role === "candidate") {
@@ -453,6 +601,12 @@ export async function getUserPushSubscriptions(
   );
 }
 
+export interface PushActionButton {
+  action: string;
+  title: string;
+  url?: string;
+}
+
 export async function sendWebPushToOwner(
   db: PgDBWrapper,
   params: {
@@ -462,6 +616,9 @@ export async function sendWebPushToOwner(
     body: string;
     url?: string;
     tag?: string;
+    icon?: string;
+    image?: string | null;
+    actions?: PushActionButton[];
     data?: Record<string, any>;
   }
 ): Promise<{ sent: number; failed: number; removed: number }> {
@@ -470,15 +627,29 @@ export async function sendWebPushToOwner(
 
   await getOrCreateVapidKeys(db);
 
+  const actionUrls: Record<string, string> = {};
+  const cleanActions = Array.isArray(params.actions)
+    ? params.actions
+        .filter((a) => a && a.action && a.title)
+        .slice(0, 2)
+        .map((a) => {
+          if (a.url) actionUrls[a.action] = a.url;
+          return { action: a.action, title: a.title };
+        })
+    : [];
+
   const payload = JSON.stringify({
     title: params.title,
     body: params.body,
-    icon: "/icons/pwa/pwa-192x192.png",
+    icon: params.icon || "/icons/pwa/pwa-192x192.png",
     badge: "/icons/pwa/badge-72x72.png",
+    ...(params.image ? { image: params.image } : {}),
+    ...(cleanActions.length > 0 ? { actions: cleanActions } : {}),
     url: params.url || "/",
     tag: params.tag || "rr-notification",
     data: {
       url: params.url || "/",
+      ...(Object.keys(actionUrls).length > 0 ? { actionUrls } : {}),
       ...(params.data || {}),
     },
   });
@@ -575,11 +746,24 @@ export async function dispatchUserNotification(
     link?: string | null;
     meta?: Record<string, any>;
     candidateId?: string | null;
+    pushIcon?: string;
+    pushImage?: string | null;
+    pushActions?: PushActionButton[];
+    channelOverrides?: {
+      bell?: boolean;
+      push?: boolean;
+    };
   }
 ) {
   const { row, config, resolvedIds } = await resolveOwnerNotificationsConfig(db, params.ownerType, params.ownerIds);
-  const bellEnabled = isChannelEnabledForEvent(config, params.eventKey, "bell");
-  const pushEnabled = isChannelEnabledForEvent(config, params.eventKey, "push");
+  const bellEnabled =
+    params.channelOverrides?.bell !== undefined
+      ? Boolean(params.channelOverrides.bell)
+      : isChannelEnabledForEvent(config, params.eventKey, "bell");
+  const pushEnabled =
+    params.channelOverrides?.push !== undefined
+      ? Boolean(params.channelOverrides.push)
+      : isChannelEnabledForEvent(config, params.eventKey, "push");
 
   let bellId: string | null = null;
   if (bellEnabled && resolvedIds.length > 0) {
@@ -616,6 +800,9 @@ export async function dispatchUserNotification(
       body: params.body,
       url: params.link || "/",
       tag: `${params.ownerType}-${params.eventKey}`,
+      icon: params.pushIcon,
+      image: params.pushImage,
+      actions: params.pushActions,
       data: { kind: params.kind, eventKey: params.eventKey, ...(params.meta || {}) },
     });
   }

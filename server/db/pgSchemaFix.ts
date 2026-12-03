@@ -1,5 +1,6 @@
 import { executeProTalkQuery, queryAllPg } from "./protalkDb";
 import { ensureBlogSchemaPg } from "../services/blog/blogSchema";
+import { ensureEcosystemFooterSeeded } from "../services/ecosystem/ecosystemFooterService";
 
 /**
  * Ensures PostgreSQL BD ProTalk (hr3) has complete schemas for all tables,
@@ -114,6 +115,7 @@ export async function ensurePgSchemaAndHygiene(): Promise<{
         ADD COLUMN IF NOT EXISTS materials_links TEXT,
         ADD COLUMN IF NOT EXISTS materials_files TEXT,
         ADD COLUMN IF NOT EXISTS total_score BIGINT,
+        ADD COLUMN IF NOT EXISTS anti_ai_enabled BIGINT DEFAULT 0,
         ADD COLUMN IF NOT EXISTS ai_generated_at TEXT;`,
     },
     {
@@ -123,6 +125,7 @@ export async function ensurePgSchemaAndHygiene(): Promise<{
         ADD COLUMN IF NOT EXISTS passing_score BIGINT,
         ADD COLUMN IF NOT EXISTS pass_score BIGINT,
         ADD COLUMN IF NOT EXISTS questions_json TEXT,
+        ADD COLUMN IF NOT EXISTS anti_ai_enabled BIGINT DEFAULT 0,
         ADD COLUMN IF NOT EXISTS status TEXT;`,
     },
     {
@@ -241,6 +244,19 @@ export async function ensurePgSchemaAndHygiene(): Promise<{
       );`,
     },
     {
+      name: "ecosystem_products",
+      sql: `CREATE TABLE IF NOT EXISTS ecosystem_products (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        url TEXT NOT NULL,
+        is_support BOOLEAN DEFAULT FALSE,
+        is_active BOOLEAN DEFAULT TRUE,
+        sort_order INTEGER DEFAULT 0,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );`,
+    },
+    {
       name: "employer_decision_templates",
       sql: `CREATE TABLE IF NOT EXISTS employer_decision_templates (
         id TEXT PRIMARY KEY,
@@ -293,6 +309,97 @@ export async function ensurePgSchemaAndHygiene(): Promise<{
         sent_at TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      );`,
+    },
+    {
+      name: "company_requisites",
+      sql: `CREATE TABLE IF NOT EXISTS company_requisites (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        legal_form TEXT DEFAULT 'ООО',
+        full_name TEXT DEFAULT '',
+        short_name TEXT DEFAULT '',
+        inn TEXT DEFAULT '',
+        kpp TEXT DEFAULT '',
+        ogrn TEXT DEFAULT '',
+        legal_address TEXT DEFAULT '',
+        actual_address TEXT DEFAULT '',
+        bank_name TEXT DEFAULT '',
+        bik TEXT DEFAULT '',
+        corr_account TEXT DEFAULT '',
+        checking_account TEXT DEFAULT '',
+        signer_fio TEXT DEFAULT '',
+        signer_position TEXT DEFAULT 'Генеральный директор',
+        acting_basis TEXT DEFAULT 'Устав',
+        phone TEXT DEFAULT '',
+        email TEXT DEFAULT '',
+        website TEXT DEFAULT '',
+        seal_url TEXT DEFAULT '',
+        signature_url TEXT DEFAULT '',
+        logo_url TEXT DEFAULT '',
+        is_default BOOLEAN DEFAULT FALSE,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );`,
+    },
+    {
+      name: "company_contract_signatures",
+      sql: `CREATE TABLE IF NOT EXISTS company_contract_signatures (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'signature',
+        title TEXT NOT NULL,
+        image_url TEXT NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );`,
+    },
+    {
+      name: "company_contract_templates",
+      sql: `CREATE TABLE IF NOT EXISTS company_contract_templates (
+        id TEXT PRIMARY KEY,
+        public_id TEXT NOT NULL,
+        company_id TEXT NOT NULL,
+        requisite_id TEXT,
+        contract_type TEXT NOT NULL DEFAULT 'gph',
+        title TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        content_json TEXT DEFAULT '',
+        content_html TEXT DEFAULT '',
+        header_html TEXT DEFAULT '',
+        footer_html TEXT DEFAULT '',
+        page_settings_json TEXT DEFAULT '',
+        available_for_candidates BOOLEAN DEFAULT TRUE,
+        require_on_certificate BOOLEAN DEFAULT FALSE,
+        status TEXT DEFAULT 'active',
+        version INTEGER DEFAULT 1,
+        last_pdf_url TEXT DEFAULT '',
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );`,
+    },
+    {
+      name: "candidate_contracts",
+      sql: `CREATE TABLE IF NOT EXISTS candidate_contracts (
+        id TEXT PRIMARY KEY,
+        contract_number TEXT NOT NULL,
+        company_id TEXT NOT NULL,
+        project_id TEXT,
+        candidate_id TEXT NOT NULL,
+        template_id TEXT NOT NULL,
+        template_version INTEGER DEFAULT 1,
+        contract_type TEXT NOT NULL DEFAULT 'gph',
+        template_title TEXT DEFAULT '',
+        filled_fields_json TEXT DEFAULT '{}',
+        rendered_html TEXT DEFAULT '',
+        candidate_signature_url TEXT DEFAULT '',
+        pdf_url TEXT DEFAULT '',
+        status TEXT DEFAULT 'signed_by_candidate',
+        employer_comment TEXT DEFAULT '',
+        signed_at TIMESTAMPTZ DEFAULT NOW(),
+        sign_meta_json TEXT DEFAULT '{}',
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
       );`,
     },
   ];
@@ -416,6 +523,7 @@ export async function ensurePgSchemaAndHygiene(): Promise<{
       CREATE UNIQUE INDEX IF NOT EXISTS uq_protalk_prompts_key ON protalk_prompts (prompt_key);
       CREATE UNIQUE INDEX IF NOT EXISTS uq_rate_limits_key ON rate_limits (key);
     `);
+    await ensureEcosystemFooterSeeded().catch(() => {});
   } catch {}
 
   // 4. Synchronize identity / serial sequences across numeric-id PG tables
@@ -429,6 +537,7 @@ export async function ensurePgSchemaAndHygiene(): Promise<{
     "candidate_situations_answers_v2",
     "candidate_stage_progress",
     "crm_constructor_settings",
+    "notification_reads",
   ];
   for (const tbl of seqTables) {
     try {
@@ -488,30 +597,104 @@ export async function ensurePgSchemaAndHygiene(): Promise<{
               OR LOWER(COALESCE(contact_email, '')) = 'shishkarnem@gmail.com')
          AND LOWER(COALESCE(role, '')) NOT IN ('super_admin', 'super-admin', 'superadmin');`
     );
+    await executeProTalkQuery(`
+      ALTER TABLE IF EXISTS transactions ALTER COLUMN created_at SET DEFAULT NOW();
+      ALTER TABLE IF EXISTS employers ALTER COLUMN created_at SET DEFAULT NOW();
+      ALTER TABLE IF EXISTS wallets ALTER COLUMN created_at SET DEFAULT NOW();
+      ALTER TABLE IF EXISTS notifications ALTER COLUMN created_at SET DEFAULT NOW();
+      ALTER TABLE IF EXISTS payment_history ALTER COLUMN created_at SET DEFAULT NOW();
+    `);
+    await executeProTalkQuery(`
+      INSERT INTO notification_reads (item_id, user_id, read_at)
+      SELECT 'tx_' || t.id, COALESCE(w.employer_id, t.ref_id), NOW()
+      FROM transactions t
+      LEFT JOIN wallets w ON w.id = t.wallet_id
+      WHERE (t.created_at IS NULL OR (LOWER(COALESCE(t.type_balance, t.type, '')) = 'start' AND t.created_at < NOW() - INTERVAL '2 hours'))
+        AND COALESCE(w.employer_id, t.ref_id) IS NOT NULL
+      ON CONFLICT (item_id, user_id) DO NOTHING;
+    `);
+    await executeProTalkQuery(`
+      UPDATE transactions t
+      SET created_at = COALESCE(
+        (SELECT e.created_at::timestamptz FROM wallets w JOIN employers e ON e.id = w.employer_id WHERE w.id = t.wallet_id AND e.created_at IS NOT NULL LIMIT 1),
+        (SELECT MIN(t2.created_at) - INTERVAL '10 minutes' FROM transactions t2 WHERE t2.wallet_id = t.wallet_id AND t2.created_at IS NOT NULL),
+        NOW() - INTERVAL '30 days'
+      )
+      WHERE t.created_at IS NULL;
+    `);
+    await executeProTalkQuery(`
+      UPDATE employers e
+      SET created_at = COALESCE(
+        (SELECT MIN(t.created_at)::text FROM transactions t JOIN wallets w ON w.id = t.wallet_id WHERE w.employer_id = e.id AND t.created_at IS NOT NULL),
+        e.updated_at::text,
+        (NOW() - INTERVAL '30 days')::text
+      )
+      WHERE e.created_at IS NULL;
+    `);
   } catch {}
 
-  // 6. Seed/upgrade structured training_summary_evaluation prompts in protalk_prompts
+  // 6. Seed/upgrade RRreview bots & structured training_summary_evaluation prompts in protalk_prompts
   try {
-    const baseSysPrompt = `Ты — куратор корпоративного обучения и оценки персонала платформы «Робот Рекрутер».
-На основании переданных кратких саммари и баллов по всем пройденным этапам собеседования (Резюме, Чек-лист, Ситуации, Общая оценка) и всем этапам обучения (Профессия, Продукт, Система) сформируй итоговое экспертное заключение.
+    await executeProTalkQuery(
+      `INSERT INTO protalk_bots (id, system_name, bot_id, bot_name, model_type, model_alias, bot_token, api_url, temperature, is_active, user_prefix, created_at, updated_at)
+       VALUES ($1, $2, 66337, $3, $4, $5, 'kEL1nRZp330QvUrG1KenhRQ2JIynkWLs', 'https://ai.pro-talk.ru/v1/chat/completions', 0.1, 1, '{id}_RRreview', NOW(), NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         system_name = EXCLUDED.system_name,
+         model_type = EXCLUDED.model_type,
+         model_alias = EXCLUDED.model_alias,
+         user_prefix = EXCLUDED.user_prefix,
+         is_active = 1,
+         updated_at = NOW();`,
+      ["pt-19", "training_review", "ProTalk Training Summary Review Bot", "training_review", "rr_review"]
+    );
+    await executeProTalkQuery(
+      `INSERT INTO protalk_bots (id, system_name, bot_id, bot_name, model_type, model_alias, bot_token, api_url, temperature, is_active, user_prefix, created_at, updated_at)
+       VALUES ($1, $2, 67370, $3, $4, $5, 'XQD2bU7dIwQu9T4TpygQEpZYZrIx81hY', 'https://ai.pro-talk.ru/v1/chat/completions', 0.1, 1, '{id}_RRreview', NOW(), NOW())
+       ON CONFLICT (id) DO UPDATE SET
+         system_name = EXCLUDED.system_name,
+         model_type = EXCLUDED.model_type,
+         model_alias = EXCLUDED.model_alias,
+         user_prefix = EXCLUDED.user_prefix,
+         is_active = 1,
+         updated_at = NOW();`,
+      ["pt-promax-19", "training_review_promax", "ProMax Training Summary Review Bot", "training_review_promax", "promax_review"]
+    );
+
+    const baseSysPrompt = `Ты — главный HR-эксперт и куратор корпоративного обучения платформы «Робот Рекрутер».
+На основании переданных саммари и баллов по ВСЕМ этапам собеседования (Скрининг резюме, Чек-лист / Анкета, Ролевые ситуации, Общая оценка интервью) и ВСЕМ этапам обучения (Профессия, Продукт, Система) сформируй подробный, развёрнутый итоговый отчёт для руководителя.
 Опирайся строго на предоставленные факты и саммари этапов без домыслов и без капслока.
 Верни строго валидный JSON без пояснительного текста вокруг:
 {
   "score": 0..100,
   "data_completeness": 0..100,
-  "verdict": "Краткий вердикт (например: Готов к работе)",
-  "summary": "Развернутый связный итоговый вывод по интервью и обучению (4-6 предложений)",
-  "completed_stages": ["Список пройденных этапов"],
+  "verdict": "Краткий вердикт",
+  "summary": "Развёрнутый связный общий вывод по резюме, этапам интервью и обучению (4-6 предложений с конкретными фактами)",
+  "interview_summary": {
+    "score": 0..100,
+    "verdict": "Краткий итог интервью",
+    "summary": "Подробный разбор этапов отбора: резюме, анкета и ролевые ситуации (2-3 предложения)"
+  },
+  "stage_breakdown": [
+    {"key": "resume", "title": "Скрининг резюме", "score": 0..100, "status": "статус этапа", "summary": "Подробный вывод по резюме (2-3 предложения)", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "checklist", "title": "Чек-лист / Анкета", "score": 0..100, "status": "статус этапа", "summary": "Подробный вывод по анкете (2-3 предложения)", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "situations", "title": "Ролевые ситуации", "score": 0..100, "status": "статус этапа", "summary": "Подробный вывод по кейсам (2-3 предложения)", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "professional", "title": "Обучение: Профессия", "score": 0..100, "status": "пройден", "summary": "Подробный вывод по модулю Профессия (2-3 предложения)", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "product", "title": "Обучение: Продукт", "score": 0..100, "status": "пройден", "summary": "Подробный вывод по модулю Продукт (2-3 предложения)", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "system", "title": "Обучение: Система", "score": 0..100, "status": "пройден", "summary": "Подробный вывод по модулю Система (2-3 предложения)", "strengths": ["..."], "gaps": ["..."]}
+  ],
+  "completed_stages": ["Резюме", "Чек-лист", "Ситуации", "Профессия", "Продукт", "Система"],
   "missing_stages": [],
-  "mastered_topics": ["Ключевые усвоенные компетенции и темы"],
-  "weak_topics": ["Зоны внимания или темы для усиления"],
+  "mastered_topics": ["Ключевые подтверждённые сильные компетенции и темы (4-6 пунктов)"],
+  "weak_topics": ["Зоны внимания, пробелы из резюме/интервью и темы для усиления (3-5 пунктов)"],
   "risks": [{"title": "Название риска", "evidence": "Основание из саммари этапов", "severity": "low|medium|high"}],
   "red_flags": [{"title": "Критичный момент при наличии", "evidence": "Основание"}],
-  "revision_plan": ["Конкретный шаг адаптации или закрепления 1"],
-  "readiness": "Оценка практической готовности к работе на должности",
-  "recommendation": "Четкая рекомендация для руководителя по выводу и адаптации"
+  "revision_plan": ["Конкретный шаг адаптации или проверки на первую неделю 1"],
+  "readiness": "Развёрнутая оценка практической готовности к самостоятельной работе на должности",
+  "recommendation": "Чёткая управленческая рекомендация для руководителя по выводу и адаптации"
 }`;
-    const baseUserTpl = `Кандидат: {{candidate_name}}
+    const baseUserTpl = `Ты — ведущий HR-эксперт платформы «Робот Рекрутер». Проанализируй ВСЕ этапы кандидата (и резюме/интервью, и корпоративное обучение) и сформируй развёрнутый итоговый отчёт для руководителя.
+
+Кандидат: {{candidate_name}}
 Должность: {{role_name}}
 Компания: {{company_name}}
 
@@ -521,21 +704,66 @@ export async function ensurePgSchemaAndHygiene(): Promise<{
 Саммари этапов обучения:
 {{training_summaries}}
 
-Сформируй итоговый отчет строго в указанном JSON-формате без капслока.`;
+Обязательные требования к ответу:
+- Подробно разбери и резюме, и анкету, и ролевые ситуации, и все 3 этапа обучения (Профессия, Продукт, Система).
+- В поле "summary" дай связный общий вывод на 4–6 предложений с фактами из интервью и обучения.
+- Обязательно заполни "interview_summary" и массив "stage_breakdown" со всеми 6 ключами: "resume", "checklist", "situations", "professional", "product", "system".
+- Без капслока, строго валидный JSON без пояснительного текста вокруг:
+{
+  "score": 0..100,
+  "data_completeness": 100,
+  "verdict": "Краткий вердикт",
+  "summary": "Развёрнутый общий вывод по резюме, этапам интервью и обучению (4-6 предложений)",
+  "interview_summary": {
+    "score": {{overall_score}},
+    "verdict": "Краткий итог интервью",
+    "summary": "Подробное саммари по резюме, анкете и ролевым ситуациям (2-3 предложения)"
+  },
+  "stage_breakdown": [
+    {"key": "resume", "title": "Скрининг резюме", "score": {{resume_score}}, "status": "статус", "summary": "Подробный разбор резюме (2-3 предложения)", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "checklist", "title": "Чек-лист / Анкета", "score": {{checklist_score}}, "status": "статус", "summary": "Подробный разбор анкеты", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "situations", "title": "Ролевые ситуации", "score": {{situations_score}}, "status": "статус", "summary": "Подробный разбор ситуаций", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "professional", "title": "Обучение: Профессия", "score": {{prof_score}}, "status": "пройден", "summary": "Подробный разбор этапа Профессия", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "product", "title": "Обучение: Продукт", "score": {{prod_score}}, "status": "пройден", "summary": "Подробный разбор этапа Продукт", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "system", "title": "Обучение: Система", "score": {{sys_score}}, "status": "пройден", "summary": "Подробный разбор этапа Система", "strengths": ["..."], "gaps": ["..."]}
+  ],
+  "completed_stages": ["Резюме", "Чек-лист", "Ситуации", "Профессия", "Продукт", "Система"],
+  "missing_stages": [],
+  "mastered_topics": ["Подтверждённые сильные стороны (4-6 пунктов)"],
+  "weak_topics": ["Зоны внимания и вопросы на проверку (3-5 пунктов)"],
+  "risks": [{"title": "Риск", "evidence": "Факт из саммари", "severity": "low|medium|high"}],
+  "red_flags": [],
+  "revision_plan": ["Шаг плана адаптации на первую неделю"],
+  "readiness": "Оценка готовности к самостоятельной работе",
+  "recommendation": "Чёткая рекомендация для руководителя"
+}`;
 
     const promaxSysPrompt = `Ты — главный эксперт-куратор ProMax по оценке и корпоративному обучению персонала.
-На основании саммари всех этапов интервью (Резюме, Чек-лист, Ситуации, Общая оценка) и всех этапов обучения (Профессия, Продукт, Система) сформируй глубокое итоговое заключение для руководителя.
+На основании саммари всех этапов интервью (Резюме, Чек-лист, Ситуации, Общая оценка) и всех этапов обучения (Профессия, Продукт, Система) сформируй глубокое, подробное итоговое заключение для руководителя по всем 6 этапам.
 Используй только факты из саммари этапов, без капслока и воды.
 Верни строго валидный JSON:
 {
   "score": 0..100,
   "data_completeness": 0..100,
   "verdict": "Экспертный вердикт",
-  "summary": "Глубокий аналитический итог по кандидату за все этапы интервью и обучения (5-7 предложений)",
-  "completed_stages": ["Список пройденных этапов"],
+  "summary": "Глубокий аналитический итог по кандидату за все этапы резюме, интервью и обучения (5-7 предложений)",
+  "interview_summary": {
+    "score": 0..100,
+    "verdict": "Итог отбора",
+    "summary": "Подробный аналитический вывод по резюме, анкете и ролевым ситуациям"
+  },
+  "stage_breakdown": [
+    {"key": "resume", "title": "Скрининг резюме", "score": 0..100, "status": "статус", "summary": "Детальный разбор резюме", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "checklist", "title": "Чек-лист / Анкета", "score": 0..100, "status": "статус", "summary": "Детальный разбор анкеты", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "situations", "title": "Ролевые ситуации", "score": 0..100, "status": "статус", "summary": "Детальный разбор кейсов", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "professional", "title": "Обучение: Профессия", "score": 0..100, "status": "пройден", "summary": "Детальный разбор модуля Профессия", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "product", "title": "Обучение: Продукт", "score": 0..100, "status": "пройден", "summary": "Детальный разбор модуля Продукт", "strengths": ["..."], "gaps": ["..."]},
+    {"key": "system", "title": "Обучение: Система", "score": 0..100, "status": "пройден", "summary": "Детальный разбор модуля Система", "strengths": ["..."], "gaps": ["..."]}
+  ],
+  "completed_stages": ["Резюме", "Чек-лист", "Ситуации", "Профессия", "Продукт", "Система"],
   "missing_stages": [],
-  "mastered_topics": ["Подтвержденные сильные компетенции"],
-  "weak_topics": ["Темы, требующие наставничества на старте"],
+  "mastered_topics": ["Подтверждённые сильные компетенции"],
+  "weak_topics": ["Зоны внимания и темы, требующие наставничества на старте"],
   "risks": [{"title": "Риск", "evidence": "Факт из саммари", "severity": "low|medium|high"}],
   "red_flags": [{"title": "Особое внимание при наличии", "evidence": "Факт"}],
   "revision_plan": ["Шаг плана ввода в должность 1"],
@@ -547,21 +775,21 @@ export async function ensurePgSchemaAndHygiene(): Promise<{
       `INSERT INTO protalk_prompts (id, prompt_key, prompt_name, bot_id, system_prompt, user_prompt_template, is_active, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, 1, NOW())
        ON CONFLICT (prompt_key) DO UPDATE SET
-         system_prompt = EXCLUDED.system_prompt,
-         user_prompt_template = EXCLUDED.user_prompt_template,
-         updated_at = NOW()
-       WHERE COALESCE(protalk_prompts.system_prompt, '') NOT LIKE '%completed_stages%';`,
-      ["p-train-sum-1", "training_summary_evaluation", "Итоговое резюме по прохождению обучения кандидатом", "pt-13", baseSysPrompt, baseUserTpl]
+         bot_id = CASE WHEN COALESCE(protalk_prompts.bot_id, '') IN ('', 'pt-13') THEN EXCLUDED.bot_id ELSE protalk_prompts.bot_id END,
+         system_prompt = CASE WHEN COALESCE(protalk_prompts.system_prompt, '') NOT LIKE '%stage_breakdown%' THEN EXCLUDED.system_prompt ELSE protalk_prompts.system_prompt END,
+         user_prompt_template = CASE WHEN COALESCE(protalk_prompts.user_prompt_template, '') NOT LIKE '%stage_breakdown%' THEN EXCLUDED.user_prompt_template ELSE protalk_prompts.user_prompt_template END,
+         updated_at = NOW();`,
+      ["p-train-sum-1", "training_summary_evaluation", "Итоговое резюме по прохождению обучения кандидатом", "pt-19", baseSysPrompt, baseUserTpl]
     );
     await executeProTalkQuery(
       `INSERT INTO protalk_prompts (id, prompt_key, prompt_name, bot_id, system_prompt, user_prompt_template, is_active, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, 1, NOW())
        ON CONFLICT (prompt_key) DO UPDATE SET
-         system_prompt = EXCLUDED.system_prompt,
-         user_prompt_template = EXCLUDED.user_prompt_template,
-         updated_at = NOW()
-       WHERE COALESCE(protalk_prompts.system_prompt, '') NOT LIKE '%completed_stages%';`,
-      ["p-train-sum-2", "training_summary_evaluation_promax", "ProMax Итоговое резюме по прохождению обучения кандидатом", "pt-promax-13", promaxSysPrompt, baseUserTpl]
+         bot_id = CASE WHEN COALESCE(protalk_prompts.bot_id, '') IN ('', 'pt-promax-13') THEN EXCLUDED.bot_id ELSE protalk_prompts.bot_id END,
+         system_prompt = CASE WHEN COALESCE(protalk_prompts.system_prompt, '') NOT LIKE '%stage_breakdown%' THEN EXCLUDED.system_prompt ELSE protalk_prompts.system_prompt END,
+         user_prompt_template = CASE WHEN COALESCE(protalk_prompts.user_prompt_template, '') NOT LIKE '%stage_breakdown%' THEN EXCLUDED.user_prompt_template ELSE protalk_prompts.user_prompt_template END,
+         updated_at = NOW();`,
+      ["p-train-sum-2", "training_summary_evaluation_promax", "ProMax Итоговое резюме по прохождению обучения кандидатом", "pt-promax-19", promaxSysPrompt, baseUserTpl]
     );
   } catch (pErr: any) {
     console.warn("[PG Schema Fix] training_summary_evaluation prompt seed notice:", pErr?.message);

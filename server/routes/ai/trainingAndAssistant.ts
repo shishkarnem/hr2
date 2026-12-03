@@ -13,7 +13,14 @@ import {
   extractBalancedJsonObjects,
 } from "../../common";
 import { getProTalkDB, saveAILog } from "../../db";
-import { buildLlmMessagesFromPrompt, storeFailedAiJob } from "../../aiHelpers/common";
+import {
+  buildLlmMessagesFromPrompt,
+  detectAiTextHeuristic,
+  parseAntiAiFlag,
+  resolveBlockAntiAiFlag,
+  storeFailedAiJob,
+  stripAiDetectionFromPromptText,
+} from "../../aiHelpers/common";
 import {
   stripNonText,
   extractRequestedQuestionCount,
@@ -21,6 +28,8 @@ import {
   normalizeDynamicQuestions,
 } from "../../aiHelpers/quizAndOptions";
 import { extractSmartCompanyResult } from "../../aiHelpers/documentAndVoice";
+import { extractRequestOriginUrl, buildEmployerCrmUrl } from "../../services/telegram";
+import { rememberCandidateOriginDomain } from "../../services/telegramRich/core/landingLinks";
 
 export const trainingAndAssistantRouter = Router();
 
@@ -149,13 +158,18 @@ ${combined.slice(0, 15000)}
     }
 
     const existingPgTest = await db.get(
-      "SELECT id, pass_score, passing_score FROM training_stage_tests WHERE project_id = ? AND stage = ? LIMIT 1",
+      "SELECT id, pass_score, passing_score, anti_ai_enabled FROM training_stage_tests WHERE project_id = ? AND stage = ? LIMIT 1",
       [canonicalPid, String(stage)]
     );
     const existingPgBlock = await db.get(
-      "SELECT pass_score FROM training_blocks WHERE project_id = ? AND stage = ? LIMIT 1",
+      "SELECT pass_score, anti_ai_enabled FROM training_blocks WHERE project_id = ? AND stage = ? LIMIT 1",
       [canonicalPid, String(stage)]
     );
+    const effectiveAntiAi =
+      parseAntiAiFlag(req.body?.anti_ai_enabled) ??
+      (parseAntiAiFlag(existingPgTest?.anti_ai_enabled) ??
+        parseAntiAiFlag(existingPgBlock?.anti_ai_enabled) ??
+        false);
     const testId = existingPgTest?.id || `tst-${canonicalPid}-${stage}`;
     const questionsJson = JSON.stringify(normalizedQuestions);
     const totalScore = 100;
@@ -167,8 +181,8 @@ ${combined.slice(0, 15000)}
       70;
 
     await db.run(
-      `INSERT INTO training_stage_tests (id, project_id, stage, questions, questions_json, pass_score, passing_score, total_score, shuffle_questions, status, ai_generated_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'completed', NOW(), NOW(), NOW())
+      `INSERT INTO training_stage_tests (id, project_id, stage, questions, questions_json, pass_score, passing_score, total_score, shuffle_questions, anti_ai_enabled, status, ai_generated_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'completed', NOW(), NOW(), NOW())
        ON CONFLICT (project_id, stage) DO UPDATE SET
          questions = EXCLUDED.questions,
          questions_json = EXCLUDED.questions_json,
@@ -176,10 +190,11 @@ ${combined.slice(0, 15000)}
          passing_score = COALESCE(training_stage_tests.passing_score, EXCLUDED.passing_score),
          total_score = EXCLUDED.total_score,
          shuffle_questions = EXCLUDED.shuffle_questions,
+         anti_ai_enabled = EXCLUDED.anti_ai_enabled,
          status = 'completed',
          ai_generated_at = NOW(),
          updated_at = NOW()`,
-      [testId, canonicalPid, String(stage), questionsJson, questionsJson, passScore, passScore, totalScore]
+      [testId, canonicalPid, String(stage), questionsJson, questionsJson, passScore, passScore, totalScore, effectiveAntiAi ? 1 : 0]
     );
 
     return res.json({
@@ -188,6 +203,7 @@ ${combined.slice(0, 15000)}
       count: normalizedQuestions.length,
       total_score: totalScore,
       pass_score: passScore,
+      anti_ai_enabled: effectiveAntiAi,
       questions: normalizedQuestions,
     });
   } catch (err: any) {
@@ -219,7 +235,7 @@ const handleListStageQuestions = async (req: Request, res: Response) => {
       [candA, candB, pStr, String(stage)]
     );
     const existingBlock = await db.get(
-      "SELECT pass_score FROM training_blocks WHERE (project_id = ? OR project_id = ? OR project_id = ?) AND stage = ? ORDER BY updated_at DESC LIMIT 1",
+      "SELECT pass_score, anti_ai_enabled FROM training_blocks WHERE (project_id = ? OR project_id = ? OR project_id = ?) AND stage = ? ORDER BY updated_at DESC LIMIT 1",
       [candA, candB, pStr, String(stage)]
     );
 
@@ -241,14 +257,19 @@ const handleListStageQuestions = async (req: Request, res: Response) => {
       rawShuf === null || rawShuf === undefined
         ? true
         : !["0", "0.0", "false", "f"].includes(String(rawShuf).trim().toLowerCase());
+    const antiAiBool =
+      parseAntiAiFlag(existing?.anti_ai_enabled) ??
+      parseAntiAiFlag(existingBlock?.anti_ai_enabled) ??
+      false;
     return res.json({
       questions: Array.isArray(questions) ? questions : [],
       pass_score: resolvedPass,
       total_score: Number(existing?.total_score || 100),
       shuffle: shuffleBool,
+      anti_ai_enabled: antiAiBool,
     });
   } catch {
-    return res.json({ questions: [], pass_score: 70, total_score: 100, shuffle: true });
+    return res.json({ questions: [], pass_score: 70, total_score: 100, shuffle: true, anti_ai_enabled: false });
   }
 };
 
@@ -369,10 +390,19 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
         [candA, candB, pStr, ...stageAliases]
       ),
       db.get(
-        `SELECT pass_score FROM training_blocks WHERE (project_id = ? OR project_id = ? OR project_id = ?) AND stage IN (${stagePlaceholders}) ORDER BY updated_at DESC LIMIT 1`,
+        `SELECT pass_score, anti_ai_enabled FROM training_blocks WHERE (project_id = ? OR project_id = ? OR project_id = ?) AND stage IN (${stagePlaceholders}) ORDER BY updated_at DESC LIMIT 1`,
         [candA, candB, pStr, ...stageAliases]
       ),
     ]);
+
+    const dbAntiAi =
+      parseAntiAiFlag(existing?.anti_ai_enabled) ??
+      parseAntiAiFlag(existingBlock?.anti_ai_enabled) ??
+      resolveBlockAntiAiFlag({ row: existing || existingBlock });
+    const isDemo = Boolean(demo_user_id && !candidate_id && !is_preview);
+    const parsedReqAntiAi = parseAntiAiFlag(req.body?.anti_ai_enabled);
+    const antiAiEnabled =
+      (Boolean(is_preview) || isDemo) && parsedReqAntiAi !== undefined ? parsedReqAntiAi : dbAntiAi;
 
     const dbTestPass = Number(existing?.passing_score ?? existing?.pass_score);
     const dbBlockPass = Number(existingBlock?.pass_score);
@@ -473,17 +503,37 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
       chatId = await formatChatIdFromPrefix(quizPromptData.bot?.user_prefix || "{id}_RRschool", rawEmpId, "RRschool");
     }
 
+    const antiAiQuizFields = antiAiEnabled ? `"raw_score":5,"ai_detected":false,` : "";
     const fallbackUser = `Объективно проверь ответы на проверочный тест аттестации по этапу обучения «${stage}».
 Правила: choice (сверяй с correct), multichoice (сверяй все выбранные с correct), string/paragraph (сверяй смысл и полноту с expected).
 Вопросы и ответы:\n${JSON.stringify(aiBatch, null, 2)}
 Верни строго валидный JSON без markdown и без капслока:
-{"items":[{"id":"q1","score":5,"verdict":"correct","explanation":"...","what_was_right":"...","what_was_wrong":""}],"candidate_summary":"..."}`;
+{"items":[{"id":"q1","score":5,${antiAiQuizFields}"verdict":"correct","explanation":"...","what_was_right":"...","what_was_wrong":""}],"candidate_summary":"..."}`;
 
     const llmMessages = buildLlmMessagesFromPrompt(
       quizPromptData,
       { stage: String(stage), questions_json: JSON.stringify(aiBatch, null, 2) },
       fallbackUser
     );
+
+    if (!antiAiEnabled) {
+      for (const msg of llmMessages) {
+        if (msg && typeof msg.content === "string") {
+          msg.content = stripAiDetectionFromPromptText(msg.content);
+        }
+      }
+      const lastQuizMsg = llmMessages[llmMessages.length - 1];
+      if (lastQuizMsg) {
+        lastQuizMsg.content += `\n\nПроверка на использование нейросетей отключена работодателем: не проверяй и не оценивай ответы на признаки генерации ИИ, не добавляй ai_detected и не снижай баллы за стиль текста.`;
+      }
+    } else {
+      const lastQuizMsg = llmMessages[llmMessages.length - 1];
+      if (lastQuizMsg) {
+        lastQuizMsg.content += `\n\nПравило защиты от нейросетей (включено работодателем):
+Для открытых вопросов (kind="string" или kind="paragraph") проверяй ответ кандидата на признаки генерации нейросетью.
+Верни в каждом элементе items поля "ai_detected": boolean и "raw_score": number. Если обнаружено использование нейросети ("ai_detected": true), снизь score ровно в 2 раза и укажи это в explanation.`;
+      }
+    }
 
     let rawReply = "";
     let parsed: any = null;
@@ -503,16 +553,33 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
 
     const perQuestion = aiBatch.map((b) => {
       const it = itemsMap.get(b.id);
+      const isTextKind = b.kind === "string" || b.kind === "paragraph";
       if (it) {
-        const score = Math.max(0, Math.min(b.points, Number(it.score) || 0));
+        const rawScoreVal = Math.max(0, Math.min(b.points, Number(it.raw_score ?? it.score) || 0));
+        let score = Math.max(0, Math.min(b.points, Number(it.score) || 0));
+        const aiDetected = Boolean(antiAiEnabled && isTextKind && (it.ai_detected === true || detectAiTextHeuristic(b.answer)));
+        let comment = String(it.explanation || "Ответ проверен").slice(0, 800);
+        let whatWrong = String(it.what_was_wrong || "").slice(0, 500);
+        if (aiDetected) {
+          const baseScore = it.raw_score !== undefined ? rawScoreVal : (score > 0 ? score : rawScoreVal);
+          score = Math.round((baseScore / 2) * 100) / 100;
+          if (!/нейросет|ии|ai/i.test(comment)) {
+            comment = `${comment ? comment + " " : ""}Защита от нейросетей: обнаружены признаки ответа от ИИ — балл снижен в 2 раза (${baseScore} → ${score}).`;
+          }
+          if (!whatWrong) {
+            whatWrong = "Обнаружены признаки использования нейросети при подготовке ответа (балл снижен в 2 раза).";
+          }
+        }
         return {
           id: b.id,
           score,
+          raw_score: aiDetected ? rawScoreVal : score,
+          ai_detected: aiDetected,
           max: b.points,
           verdict: it.verdict === "correct" || it.verdict === "partial" ? it.verdict : score > 0 ? "partial" : "wrong",
-          comment: String(it.explanation || "Ответ проверен").slice(0, 800),
+          comment: comment.slice(0, 800),
           what_was_right: String(it.what_was_right || "").slice(0, 500),
-          what_was_wrong: String(it.what_was_wrong || "").slice(0, 500),
+          what_was_wrong: whatWrong.slice(0, 500),
         };
       }
 
@@ -584,17 +651,28 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
         }
       }
 
+      const aiDetected = Boolean(antiAiEnabled && isTextKind && detectAiTextHeuristic(b.answer));
+      const finalFbScore = aiDetected ? Math.round((fallbackScore / 2) * 100) / 100 : fallbackScore;
+      let comment = verdict === "correct" ? "Ответ правильный" : verdict === "partial" ? "Ответ частично правильный" : "Требуется доработка ответа";
+      if (aiDetected) {
+        comment += ` Защита от нейросетей: обнаружены признаки генерации ИИ — балл снижен в 2 раза (${fallbackScore} → ${finalFbScore}).`;
+        wrongText = "Обнаружены признаки генерации ответа нейросетью (балл снижен в 2 раза)";
+      }
+
       return {
         id: b.id,
-        score: fallbackScore,
+        score: finalFbScore,
+        raw_score: fallbackScore,
+        ai_detected: aiDetected,
         max: b.points,
         verdict,
-        comment: verdict === "correct" ? "Ответ правильный" : verdict === "partial" ? "Ответ частично правильный" : "Требуется доработка ответа",
+        comment,
         what_was_right: rightText,
         what_was_wrong: wrongText,
       };
     });
 
+    const anyAiDetected = perQuestion.some((q) => q.ai_detected);
     const rawEarned = perQuestion.reduce((sum, item) => sum + (Number(item.score) || 0), 0);
     const maxPossible = perQuestion.reduce((sum, item) => sum + (Number(item.max) || 0), 0);
     const totalEarned =
@@ -753,7 +831,7 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
 
             const projForNotif = effPid
               ? await db.get(
-                  "SELECT id, employer_id, responsible_employer_id, responsible_employer_ids, company_id, role_name, interview_pass_score FROM projects WHERE id = ? LIMIT 1",
+                  "SELECT id, public_id, slug, employer_id, responsible_employer_id, responsible_employer_ids, company_id, role_name, interview_pass_score, notifications_config FROM projects WHERE id = ? LIMIT 1",
                   [String(effPid)]
                 )
               : null;
@@ -768,6 +846,30 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
             );
             const isCert = (all3Passed && hasPassedInterview) || finalCrmStage === "certified";
 
+            const {
+              loadCandidateRichSnapshot,
+              buildTrainingProgressRichPayload,
+              buildTrainingProgressBellMeta,
+              buildCertificateReadyRichPayload,
+              buildCertificateReadyBellMeta,
+              sendVacancyTelegramRichNotification,
+            } = await import("../../services/telegramRich");
+
+            const reqOriginDomain = extractRequestOriginUrl(req);
+            if (reqOriginDomain) {
+              await rememberCandidateOriginDomain(db, candRow, reqOriginDomain);
+            }
+
+            const snap = await loadCandidateRichSnapshot(db, {
+              candidateOrId: candRow,
+              projectId: effPid || null,
+              projRow: projForNotif,
+              includeAvatar: isCert,
+              includeResumeMedia: isCert,
+              includeAudioMedia: isCert,
+              originDomain: reqOriginDomain,
+            });
+
             // Candidate alert
             await dispatchUserNotification(db, {
               ownerType: "candidate",
@@ -780,10 +882,20 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
                 ? `Аттестация пройдена: ${stageLabel}`
                 : `Результат теста: ${stageLabel}`,
               body: isCert
-                ? "Поздравляем! Вы успешно прошли все 3 этапа обучения и получили электронный сертификат."
+                ? `Поздравляем! Вы успешно прошли все 3 этапа обучения для компании «${snap.links.companyName}» и получили электронный сертификат.`
                 : `Результат теста (${stageLabel}): ${totalEarned} из ${Math.round(totalScore)} баллов.`,
               link: `/cand${candPub}/profile`,
-              meta: { candidate_id: String(candPub), stage: normStage, score: totalEarned, passed, certified: isCert },
+              meta: {
+                candidate_id: String(candPub),
+                stage: normStage,
+                score: totalEarned,
+                passed,
+                certified: isCert,
+                company_name: snap.links.companyName,
+                company_url: snap.links.companyUrl,
+                vacancy_name: snap.links.vacancyName,
+                vacancy_url: snap.links.vacancyUrl,
+              },
               candidateId: String(candRow.id),
             });
 
@@ -791,10 +903,23 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
             const { dispatchVacancyBellAndPushToResponsibles } = await import(
               "../../services/notifications/vacancyResponsiblesResolver"
             );
-            const vacName = projForNotif?.role_name || "Вакансия";
+            const vacName = snap.links.vacancyName || projForNotif?.role_name || "Вакансия";
             const modSummary = `Профессия: ${scoreByMod.professional ?? "—"} · Продукт: ${
               scoreByMod.product ?? "—"
             } · Системы: ${scoreByMod.systems ?? "—"}`;
+
+            const trainCtx = {
+              stageLabel,
+              normStage,
+              totalEarned,
+              totalScore,
+              passed,
+              scoreByMod,
+              attemptSummary: candidateSummary || null,
+            };
+
+            const fallbackCrmUrl = buildEmployerCrmUrl(null, snap.candPub, snap.originDomain);
+            const trainMeta = buildTrainingProgressBellMeta(snap, trainCtx, fallbackCrmUrl);
 
             // 1) Training progress notification (attempt & stage scores)
             const { primaryLink: trainLink, responsibles: trainResp } = await dispatchVacancyBellAndPushToResponsibles(
@@ -805,39 +930,35 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
                 fallbackEmpId: candRow.employer_id || null,
                 eventKey: "training_progress",
                 kind: "training",
-                title: `Обучение (${stageLabel}): ${candName}`,
-                body: `Вакансия «${vacName}». ${totalEarned}/${Math.round(totalScore)} (${
+                title: `Обучение (${stageLabel}): ${snap.fullName}`,
+                body: `Компания «${snap.links.companyName}», вакансия «${vacName}». ${totalEarned}/${Math.round(totalScore)} (${
                   passed ? "Сдан" : "Не сдан"
                 }). Баллы: ${modSummary}.`,
-                linkBuilder: (pub) => `/emp${pub}/crm?candidate=${encodeURIComponent(String(candPub))}`,
-                meta: {
-                  candidate_id: String(candPub),
-                  stage: normStage,
-                  score: totalEarned,
-                  passed,
-                  scores: scoreByMod,
-                },
+                linkBuilder: (pub) => buildEmployerCrmUrl(pub, snap.candPub, snap.originDomain),
+                meta: trainMeta,
               }
             );
 
             if (effPid && trainResp.length > 0) {
-              const { sendVacancyTelegramNotification } = await import("../../services/telegram");
-              await sendVacancyTelegramNotification(
+              await sendVacancyTelegramRichNotification(
                 db,
                 String(effPid),
-                `🎓 <b>Прохождение этапа обучения</b>\n👤 ${candName}\n💼 Вакансия: ${vacName}\n📘 ${stageLabel}\n📊 Текущий тест: <b>${totalEarned}/${Math.round(
-                  totalScore
-                )}</b> (${passed ? "Сдан" : "Не сдан"})\n📈 Модули — ${modSummary}`,
+                (primaryEmpPub) => {
+                  const crmUrl = primaryEmpPub
+                    ? buildEmployerCrmUrl(primaryEmpPub, snap.candPub, snap.originDomain)
+                    : trainLink;
+                  return buildTrainingProgressRichPayload(snap, trainCtx, crmUrl);
+                },
                 {
                   eventKey: "training_progress",
                   dedupKey: `train_${candPub}_${normStage}_${attemptNo || totalEarned}`,
-                  button: { text: "🎓 Открыть обучение в CRM", url: trainLink },
                 }
               );
             }
 
-            // 2) Certificate ready notification (interview + all 3 training stages passed)
+            // 2) Certificate ready notification (interview + all 3 training stages passed) in ONE Rich message
             if (isCert) {
+              const certMeta = buildCertificateReadyBellMeta(snap, scoreByMod, fallbackCrmUrl);
               const { primaryLink: certLink, responsibles: certResp } = await dispatchVacancyBellAndPushToResponsibles(
                 db,
                 {
@@ -846,27 +967,27 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
                   fallbackEmpId: candRow.employer_id || null,
                   eventKey: "certificate_ready",
                   kind: "certificate",
-                  title: `Сертификат Готов: ${candName}`,
-                  body: `Вакансия «${vacName}». Кандидат успешно прошёл ИИ-интервью и все 3 этапа обучения (${modSummary}).`,
-                  linkBuilder: (pub) => `/emp${pub}/crm?candidate=${encodeURIComponent(String(candPub))}`,
-                  meta: {
-                    candidate_id: String(candPub),
-                    certified: true,
-                    scores: scoreByMod,
-                  },
+                  title: `Сертификат Готов: ${snap.fullName}`,
+                  body: `Компания «${snap.links.companyName}», вакансия «${vacName}». Кандидат успешно прошёл ИИ-интервью и все 3 этапа обучения (${modSummary}).`,
+                  linkBuilder: (pub) => buildEmployerCrmUrl(pub, snap.candPub, snap.originDomain),
+                  meta: certMeta,
+                  pushImage: snap.avatarPublicUrl || null,
                 }
               );
 
               if (effPid && certResp.length > 0) {
-                const { sendVacancyTelegramNotification } = await import("../../services/telegram");
-                await sendVacancyTelegramNotification(
+                await sendVacancyTelegramRichNotification(
                   db,
                   String(effPid),
-                  `🏆 <b>Сертификат Готов!</b>\n👤 ${candName}\n💼 Вакансия: ${vacName}\n✅ Интервью и все 3 этапа обучения успешно пройдены.\n📈 Баллы — ${modSummary}`,
+                  async (primaryEmpPub) => {
+                    const crmUrl = primaryEmpPub
+                      ? buildEmployerCrmUrl(primaryEmpPub, snap.candPub, snap.originDomain)
+                      : certLink;
+                    return await buildCertificateReadyRichPayload(db, snap, scoreByMod, crmUrl);
+                  },
                   {
                     eventKey: "certificate_ready",
                     dedupKey: `cert_${candPub}`,
-                    button: { text: "🏆 Открыть сертификат в CRM", url: certLink },
                   }
                 );
               }
@@ -884,6 +1005,8 @@ export const handleGradeTrainingQuiz = async (req: Request, res: Response) => {
       total_score: totalScore,
       pass_score: passScore,
       passed,
+      anti_ai_enabled: antiAiEnabled,
+      ai_detected: anyAiDetected,
       per_question: perQuestion,
       candidate_summary: candidateSummary,
       is_preview: Boolean(is_preview),

@@ -50,7 +50,8 @@ aiRouter.post("/ai-job-status-candidate-v2", async (req: Request, res: Response)
 
 aiRouter.post("/ai-fallback-rr-pro-max", async (req: Request, res: Response) => {
   try {
-    const { job_id, prompt_key, user_message, response_format, entity_id, demo_user_id } = req.body || {};
+    const { job_id, prompt_key, user_message, response_format, entity_id, demo_user_id, task_type, candidate_id } =
+      req.body || {};
     if (job_id && candidateAiJobStore.has(String(job_id))) {
       const stored = candidateAiJobStore.get(String(job_id));
       req.body = { ...(stored.payload || {}), use_promax: true };
@@ -71,6 +72,14 @@ aiRouter.post("/ai-fallback-rr-pro-max", async (req: Request, res: Response) => 
       ) {
         return handleAIEnhance(req, res);
       }
+    }
+
+    if (
+      (task_type === "training_summary" || prompt_key === "training_summary_evaluation") &&
+      (candidate_id || entity_id)
+    ) {
+      req.body = { ...(req.body || {}), candidate_id: candidate_id || entity_id, use_promax: true };
+      return handleEvaluateTrainingSummaryV2(req, res);
     }
 
     const rawKey = prompt_key ? String(prompt_key) : "seeker_assistant_promax";

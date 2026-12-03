@@ -187,6 +187,29 @@ describe("fetchSavRssFeedWithFailover", () => {
     expect(res.sourceUrl).toContain("category=%D0%9A%D0%B5%D0%B9%D1%81%D1%8B");
     expect(calledUrls).toHaveLength(3);
   });
+
+  it("syncSavRssFeed handles upstream 502 on all mirrors gracefully without logging console warnings/errors", async () => {
+    const { syncSavRssFeed } = await import("../savRssSync");
+    const origFetch = globalThis.fetch;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    globalThis.fetch = vi.fn(async () => new Response("", { status: 502 })) as any;
+
+    try {
+      const result = await syncSavRssFeed({ limit: 10 });
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain("HTTP 502");
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(infoSpy).toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = origFetch;
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+  });
 });
 
 describe("blogRouter API endpoints", () => {

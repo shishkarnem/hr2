@@ -4,7 +4,6 @@ import { dbClient, getAuthHeaders } from "@/lib/dbClient";
 import { ConfirmBalanceChangeModal } from "@/components/ConfirmBalanceChangeModal";
 import DetailsModal from "@/components/admin/DetailsModal";
 import {
-  EntityLink,
   GLASS_CARD_CLASS,
   GOLD_TEXT_CLASS,
   OMIT_KEYS,
@@ -17,6 +16,7 @@ import {
   InfiniteScrollTrigger,
   TablePaginationBar,
 } from "../panel/PaginationControls";
+import { TransactionsTable } from "../transactions/TransactionsTable";
 
 const ROLE_OPTIONS: Array<{ key: string; label: string }> = [
   { key: "super_admin", label: "Супер-админ" },
@@ -589,121 +589,20 @@ export function AccountsTab({ setToast }: { setToast: (t: any) => void }) {
         </>
       )}
 
-      <div className={`${GLASS_CARD_CLASS} p-4 space-y-3`}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h3 className={`text-sm font-bold ${GOLD_TEXT_CLASS}`}>
-            Последние транзакции — {txTotal}
-          </h3>
-          <input
-            value={txSearchInput}
-            onChange={(e) => setTxSearchInput(e.target.value)}
-            placeholder="Поиск по клиенту / email / заметке…"
-            className="w-full sm:w-72 bg-transparent text-sm text-white px-3.5 py-2 rounded-xl border border-white/20 focus:outline-none focus:border-[#E7C768] placeholder:text-slate-300"
-          />
-        </div>
-
-        {txLoading ? (
-          <div className="text-center py-8 text-white text-sm flex items-center justify-center gap-2">
-            <Loader2 className="w-5 h-5 animate-spin text-[#E7C768]" /> Загрузка транзакций...
-          </div>
-        ) : (
-          <>
-            <div className="md:hidden space-y-2">
-              {txMobileRows.map((t) => (
-                <div
-                  key={t.id}
-                  onClick={() => setSelectedTx(t)}
-                  className="rounded-2xl border border-white/15 bg-transparent p-3 space-y-1 cursor-pointer"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-sm font-semibold text-white break-words">
-                      {t._emp_name || t._emp_email || "—"}
-                    </span>
-                    <span className="font-mono font-bold text-[#E7C768] text-sm shrink-0">
-                      {t.amount_rr}
-                    </span>
-                  </div>
-                  <div className="text-sm text-slate-300 break-words">{t.note || t.type}</div>
-                  <div className="text-sm text-slate-400">
-                    {t.created_at ? new Date(t.created_at).toLocaleString() : ""}
-                  </div>
-                </div>
-              ))}
-              {txMobileRows.length === 0 ? (
-                <div className="p-6 text-center text-sm text-slate-300">Нет транзакций</div>
-              ) : (
-                <InfiniteScrollTrigger
-                  hasMore={txMobileHasMore}
-                  loading={txLoadingMore}
-                  loadedCount={txMobileRows.length}
-                  total={txTotal}
-                  onLoadMore={loadMoreTxMobile}
-                  compact
-                />
-              )}
-            </div>
-
-            <div className="hidden md:block space-y-3">
-              <div className="overflow-x-auto border border-white/15 rounded-2xl">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-transparent border-b border-white/15 text-[#E7C768] text-sm font-semibold">
-                    <tr>
-                      <th className="p-3">Дата</th>
-                      <th className="p-3">Клиент</th>
-                      <th className="p-3">Email</th>
-                      <th className="p-3">Тип</th>
-                      <th className="p-3">Сумма</th>
-                      <th className="p-3">Заметка</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/10">
-                    {txRows.map((t) => (
-                      <tr
-                        key={t.id}
-                        className="hover:bg-white/5 cursor-pointer transition"
-                        onClick={() => setSelectedTx(t)}
-                      >
-                        <td className="p-3 text-slate-300 text-sm whitespace-nowrap">
-                          {t.created_at ? new Date(t.created_at).toLocaleString() : ""}
-                        </td>
-                        <td className="p-3" onClick={(e) => e.stopPropagation()}>
-                          {t._emp_id ? (
-                            <EntityLink kind="employer" id={t._emp_id}>
-                              {t._emp_name || t._emp_email || "—"}
-                            </EntityLink>
-                          ) : (
-                            <span className="text-slate-300">—</span>
-                          )}
-                        </td>
-                        <td className="p-3 text-slate-300 text-sm">{t._emp_email || "—"}</td>
-                        <td className="p-3 font-medium text-white">{t.type}</td>
-                        <td className="p-3 font-mono font-bold text-[#E7C768]">{t.amount_rr}</td>
-                        <td className="p-3 max-w-[320px] truncate text-slate-200" title={t.note || ""}>
-                          {t.note}
-                        </td>
-                      </tr>
-                    ))}
-                    {txRows.length === 0 && (
-                      <tr>
-                        <td colSpan={6} className="p-6 text-center text-slate-300">
-                          Нет транзакций
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <TablePaginationBar
-                page={txPage}
-                total={txTotal}
-                loading={txLoading}
-                onPageChange={setTxPage}
-              />
-            </div>
-          </>
-        )}
-      </div>
+      <TransactionsTable
+        txTotal={txTotal}
+        txSearchInput={txSearchInput}
+        onTxSearchChange={setTxSearchInput}
+        txLoading={txLoading}
+        txRows={txRows}
+        txMobileRows={txMobileRows}
+        txMobileHasMore={txMobileHasMore}
+        txLoadingMore={txLoadingMore}
+        onLoadMoreMobile={loadMoreTxMobile}
+        txPage={txPage}
+        onPageChange={setTxPage}
+        onSelectTx={setSelectedTx}
+      />
 
       {modalData.employer && (
         <ConfirmBalanceChangeModal

@@ -50,6 +50,9 @@ export default defineConfig(() => ({
         "icons/favicon/favicon-96x96.png",
         "icons/seo/favicon-120x120.png",
         "icons/seo/favicon-192x192.png",
+        "icons/seo/mstile-150x150.png",
+        "icons/seo/browserconfig.xml",
+        "icons/seo/yandex-tableau.json",
         "icons/apple/apple-touch-icon.png",
         "icons/apple/apple-touch-icon-152x152.png",
         "icons/apple/apple-touch-icon-167x167.png",
@@ -119,22 +122,18 @@ export default defineConfig(() => ({
       },
       workbox: {
         importScripts: ["/push-sw.js"],
-        globPatterns: ["**/*.{js,css,ico,png,svg,jpg,webp,woff2,webmanifest}"],
+        globPatterns: [
+          "push-sw.js",
+          "manifest.webmanifest",
+          "favicon.ico",
+          "icons/**/*.{png,svg,ico,json,xml}",
+        ],
+        globIgnores: ["**/version.json", "**/sitemap.xml", "assets/**"],
         navigateFallback: null,
         cleanupOutdatedCaches: true,
         clientsClaim: false,
         skipWaiting: true,
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-        runtimeCaching: [
-          {
-            urlPattern: ({ url }) => url.pathname.startsWith("/icons/"),
-            handler: "CacheFirst",
-            options: {
-              cacheName: "rr-icons-cache",
-              expiration: { maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 30 },
-            },
-          },
-        ],
       },
       devOptions: {
         enabled: false,
@@ -147,6 +146,7 @@ export default defineConfig(() => ({
     },
   },
   build: {
+    modulePreload: false,
     chunkSizeWarningLimit: 600,
     rolldownOptions: {
       output: {

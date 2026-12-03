@@ -29,6 +29,7 @@ import CandidateOverallReport from "@/components/reports/CandidateOverallReport"
 import { useLandingTheme } from "./LandingStyleEditor";
 import { CandidateFieldsEditorBlock } from "@/components/CandidateFieldsEditorBlock";
 import { parseVacancyCustomFieldsConfig } from "@/constants/candidateFields";
+import CandidateServiceReviewBlock from "@/components/reviews/CandidateServiceReviewBlock";
 
 type Stage = "resume" | "checklist" | "situations" | "done";
 
@@ -961,7 +962,8 @@ export default function CandidateInterview({ projectId, candidateId, onCompleted
     setUploading(true);
     setUploadError("");
     try {
-      const rawUrl = await getUploadService().uploadFromFile(f);
+      const up = await getUploadService().uploadFileResult(f);
+      const rawUrl = up.original_url || up.url || "";
       const fullUrl = rawUrl.startsWith("http")
         ? rawUrl
         : (typeof window !== "undefined" ? `${window.location.origin}${rawUrl}` : rawUrl);
@@ -2002,6 +2004,15 @@ export default function CandidateInterview({ projectId, candidateId, onCompleted
               onSaved={() => { void refetchCandidateScores(); }}
             />
             {candOverallFeedback && <CandidateOverallReport feedback={candOverallFeedback} />}
+
+            {(passed || ["interview_success", "professional", "product", "systems", "certified"].includes(String(candData?.crm_stage || candData?.stage || ""))) && (
+              <CandidateServiceReviewBlock
+                candidateName={candData?.full_name || candData?.name || null}
+                candidateId={candidateId}
+                activeTheme={activeTheme}
+                context="interview"
+              />
+            )}
           </div>
         );
       })()}

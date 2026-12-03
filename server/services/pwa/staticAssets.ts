@@ -40,28 +40,12 @@ export function setStaticAssetHeaders(res: Response, filePath: string): void {
 const DEV_SW_FALLBACK =
   `/* Dev-safe PWA & Web Push Service Worker */\n` +
   `self.addEventListener("install", function () { self.skipWaiting(); });\n` +
-  `self.addEventListener("activate", function (event) {\n` +
-  `  event.waitUntil(\n` +
-  `    Promise.resolve().then(function () {\n` +
-  `      if (self.registration && self.registration.active === self && self.clients && self.clients.claim) {\n` +
-  `        return self.clients.claim();\n` +
-  `      }\n` +
-  `    }).catch(function () {})\n` +
-  `  );\n` +
-  `});\n` +
+  `self.addEventListener("activate", function (event) { event.waitUntil(Promise.resolve()); });\n` +
   `try { importScripts("/push-sw.js"); } catch (e) {}\n`;
 
 const PUSH_SW_FALLBACK = `/* Web Push & Notification Click Service Worker Extension */
 self.addEventListener("activate", function (event) {
-  event.waitUntil(
-    Promise.resolve()
-      .then(function () {
-        if (self.registration && self.registration.active === self && self.clients && self.clients.claim) {
-          return self.clients.claim();
-        }
-      })
-      .catch(function () {})
-  );
+  event.waitUntil(Promise.resolve());
 });
 self.addEventListener("push", function (event) {
   let payload = {
@@ -71,6 +55,8 @@ self.addEventListener("push", function (event) {
     badge: "/icons/pwa/badge-72x72.png",
     url: "/",
     tag: "rr-notification",
+    image: undefined,
+    actions: undefined,
     data: {},
   };
   try {
@@ -94,6 +80,10 @@ self.addEventListener("push", function (event) {
     vibrate: [120, 60, 120],
     data: { url: payload.url || "/", ...(payload.data || {}) },
   };
+  if (payload.image) options.image = payload.image;
+  if (Array.isArray(payload.actions) && payload.actions.length > 0) {
+    options.actions = payload.actions.slice(0, 2);
+  }
   event.waitUntil(
     Promise.all([
       self.registration.showNotification(payload.title || "Робот Рекрутер", options),
@@ -105,7 +95,12 @@ self.addEventListener("push", function (event) {
 });
 self.addEventListener("notificationclick", function (event) {
   event.notification.close();
-  const targetUrl = (event.notification && event.notification.data && event.notification.data.url) || "/";
+  const notifData = (event.notification && event.notification.data) || {};
+  const actionUrl =
+    event.action && notifData.actionUrls && notifData.actionUrls[event.action]
+      ? notifData.actionUrls[event.action]
+      : null;
+  const targetUrl = actionUrl || notifData.url || "/";
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (clientList) {
       for (const client of clientList) {

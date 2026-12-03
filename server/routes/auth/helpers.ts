@@ -389,7 +389,7 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
     const candPubId = String(cand.public_id || cand.id);
     try {
       const notifRows = await db.all(
-        `SELECT * FROM notifications WHERE (user_id = ? OR user_id = ? OR meta_json LIKE ? OR meta_json LIKE ?) ORDER BY created_at DESC LIMIT ?`,
+        `SELECT * FROM notifications WHERE (user_id = ? OR user_id = ? OR meta_json LIKE ? OR meta_json LIKE ?) ORDER BY created_at DESC NULLS LAST LIMIT ?`,
         [candId, candPubId, `%"candidate_id":"${candPubId}"%`, `%"candidate_id":"${candId}"%`, limit]
       );
       for (const r of notifRows || []) {
@@ -403,7 +403,7 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
           body: r.body,
           link: r.link || null,
           read_at: isRead ? r.read_at || new Date().toISOString() : null,
-          created_at: r.created_at || new Date().toISOString(),
+          created_at: r.created_at || cand.created_at || "2026-10-01T00:00:00.000Z",
           meta,
         });
       }
@@ -418,7 +418,7 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
         body: `Вы успешно зарегистрированы на вакансию «${cand.role_name || "Специалист"}». Ознакомьтесь с условиями работы и переходите к собеседованию.`,
         link: null,
         read_at: readItemIds.has(welcomeId) ? new Date().toISOString() : null,
-        created_at: cand.created_at || new Date().toISOString(),
+        created_at: cand.created_at || "2026-10-01T00:00:00.000Z",
         meta: { candidate_id: cand.public_id },
       });
       if (cand.score != null && Number(cand.score) > 0) {
@@ -430,7 +430,7 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
           body: `Ваш общий результат: ${Math.round(Number(cand.score))}% баллов.`,
           link: null,
           read_at: readItemIds.has(scoreId) ? new Date().toISOString() : null,
-          created_at: cand.updated_at || cand.created_at || new Date().toISOString(),
+          created_at: cand.updated_at || cand.created_at || "2026-10-01T00:00:00.000Z",
           meta: { candidate_id: cand.public_id, score: cand.score },
         });
       }
@@ -454,7 +454,7 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
     const empPubId = String(emp.public_id || emp.id);
     try {
       const notifRows = await db.all(
-        `SELECT * FROM notifications WHERE (user_id = ? OR user_id = ? OR user_role = 'all' OR (user_role = 'employer' AND (user_id IS NULL OR user_id = ''))) ORDER BY created_at DESC LIMIT ?`,
+        `SELECT * FROM notifications WHERE (user_id = ? OR user_id = ? OR user_role = 'all' OR (user_role = 'employer' AND (user_id IS NULL OR user_id = ''))) ORDER BY created_at DESC NULLS LAST LIMIT ?`,
         [empId, empPubId, limit]
       );
       for (const r of notifRows || []) {
@@ -472,7 +472,7 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
           body: r.body,
           link: r.link || null,
           read_at: isRead ? r.read_at || new Date().toISOString() : null,
-          created_at: r.created_at || new Date().toISOString(),
+          created_at: r.created_at || emp.created_at || "2026-10-01T00:00:00.000Z",
           meta,
         });
       }
@@ -485,7 +485,7 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
         `SELECT t.* FROM transactions t
          WHERE (t.wallet_id IN (SELECT id FROM wallets WHERE employer_id = ? OR employer_id = ?)
                 OR t.ref_id = ? OR t.ref_id = ? OR t.wallet_id = ? OR t.wallet_id = ?)
-         ORDER BY t.created_at DESC LIMIT ?`,
+         ORDER BY t.created_at DESC NULLS LAST LIMIT ?`,
         [empId, empPubId, empId, empPubId, empId, empPubId, limit]
       );
       for (const t of txRows || []) {
@@ -508,9 +508,41 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
         else if (amtRR < 0) title = `Списание (${amtRR} RR)`;
         else if (amtRR > 0) title = `Начисление (+${amtRR} RR)`;
 
+        const limitLabels: Record<string, string> = {
+          landing_credits: "Вакансии (лендинги)",
+          vacancies: "Вакансии (лендинги)",
+          interview_setup_credits: "Системы найма",
+          interview_systems: "Системы найма",
+          training_setup_credits: "Системы обучения",
+          training_systems: "Системы обучения",
+          interview_credits: "Интервью",
+          interviews: "Интервью",
+          training_credits: "Обучения",
+          trainings: "Обучения",
+        };
+        const limitLabel = t.type_limits ? limitLabels[String(t.type_limits)] || String(t.type_limits) : null;
+        const financeRows: Array<{ label: string; from: string; to: string; delta: string }> = [];
+        if (amtRR !== 0) {
+          financeRows.push({
+            label: "Баланс RR",
+            from: "Операция",
+            to: t.type_balance || t.type || "Счёт",
+            delta: `${amtRR >= 0 ? "+" : ""}${amtRR} RR`,
+          });
+        }
+        if (amtLimits !== 0 || limitLabel) {
+          financeRows.push({
+            label: limitLabel || "Лимиты",
+            from: "Операция",
+            to: "Изменение",
+            delta: `${amtLimits >= 0 ? "+" : ""}${amtLimits} шт.`,
+          });
+        }
+
         let bodyText = t.description || t.note || "Операция по балансу";
         if (t.note && t.description && t.note !== t.description) bodyText = `${t.description} — ${t.note}`;
         const txId = `tx_${t.id}`;
+        const txCreatedAt = t.created_at || emp.created_at || "2026-10-01T00:00:00.000Z";
         const isRead = readItemIds.has(txId) || readItemIds.has(String(t.id));
         items.push({
           id: txId,
@@ -519,7 +551,7 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
           body: bodyText,
           link: `/emp${empPubId}/tariff`,
           read_at: isRead ? new Date().toISOString() : null,
-          created_at: t.created_at || new Date().toISOString(),
+          created_at: txCreatedAt,
           meta: {
             transaction_id: t.id,
             amount_rr: amtRR,
@@ -527,9 +559,12 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
             type: t.type,
             type_balance: t.type_balance,
             type_limits: t.type_limits,
+            limit_label: limitLabel,
+            finance_rows: financeRows,
             description: t.description,
             note: t.note,
             wallet_id: t.wallet_id,
+            button_text: "Открыть баланс и тариф",
           },
         });
       }
@@ -538,7 +573,7 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
     }
   } else {
     try {
-      const notifRows = await db.all(`SELECT * FROM notifications ORDER BY created_at DESC LIMIT ?`, [limit]);
+      const notifRows = await db.all(`SELECT * FROM notifications ORDER BY created_at DESC NULLS LAST LIMIT ?`, [limit]);
       for (const r of notifRows || []) {
         let meta: any = {};
         try { if (r.meta_json) meta = JSON.parse(r.meta_json); } catch {}
@@ -551,27 +586,38 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
           body: r.body,
           link: r.link || null,
           read_at: isRead ? r.read_at || new Date().toISOString() : null,
-          created_at: r.created_at || new Date().toISOString(),
+          created_at: r.created_at || "2026-10-01T00:00:00.000Z",
           meta,
         });
       }
     } catch {}
     try {
-      const txRows = await db.all(`SELECT * FROM transactions ORDER BY created_at DESC LIMIT ?`, [limit]);
+      const txRows = await db.all(`SELECT * FROM transactions ORDER BY created_at DESC NULLS LAST LIMIT ?`, [limit]);
       for (const t of txRows || []) {
         if (knownTxIds.has(String(t.id))) continue;
         const amtRR = t.amount_rr != null ? Number(t.amount_rr) : t.amount ? Number(t.amount) : 0;
+        const amtLimits = t.amount_limits != null ? Number(t.amount_limits) : 0;
         const txId = `tx_${t.id}`;
         const isRead = readItemIds.has(txId) || readItemIds.has(String(t.id));
         items.push({
           id: txId,
           kind: "transaction",
-          title: `Транзакция: ${t.type || "баланс"} (${amtRR >= 0 ? "+" : ""}${amtRR} RR)`,
+          title:
+            amtLimits !== 0 && amtRR === 0
+              ? `Лимиты: ${t.type_limits || "лимит"} (${amtLimits >= 0 ? "+" : ""}${amtLimits} шт.)`
+              : `Транзакция: ${t.type || "баланс"} (${amtRR >= 0 ? "+" : ""}${amtRR} RR)`,
           body: t.description || t.note || "Финансовая операция",
           link: "/admin",
           read_at: isRead ? new Date().toISOString() : null,
-          created_at: t.created_at || new Date().toISOString(),
-          meta: { transaction_id: t.id, amount_rr: amtRR, type: t.type, note: t.note },
+          created_at: t.created_at || "2026-10-01T00:00:00.000Z",
+          meta: {
+            transaction_id: t.id,
+            amount_rr: amtRR,
+            amount_limits: amtLimits,
+            type_limits: t.type_limits,
+            type: t.type,
+            note: t.note,
+          },
         });
       }
     } catch {}
@@ -608,6 +654,94 @@ export async function getUserNotifications(db: PgDBWrapper, req: Request, body: 
 
   filteredItems.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   const finalItems = filteredItems.slice(0, limit);
+
+  // Hydrate any legacy proxy /files/:id URLs to direct CDN URLs and repair missing emp<pubId> / domain on CRM links
+  try {
+    const { resolveDirectFileUrl } = await import("../../services/telegramRich/media/storageResolver");
+    const { buildEmployerCrmUrl, normalizeOriginUrl } = await import("../../services/telegram");
+    const viewerEmpPub = emp ? String(emp.public_id || emp.id || "").replace(/^emp-?/i, "") : "";
+    const candOriginCache = new Map<string, string | null>();
+
+    const lookupCandOrigin = async (candKey: string | null): Promise<string | null> => {
+      if (!candKey) return null;
+      if (candOriginCache.has(candKey)) return candOriginCache.get(candKey) ?? null;
+      let resolved: string | null = null;
+      try {
+        const clean = String(candKey).replace(/^cand(idate)?-?/i, "").trim();
+        const row = await db.get(
+          `SELECT data_json, standard_fields_json FROM candidates WHERE id = ? OR CAST(public_id AS TEXT) = ? OR CAST(public_id AS TEXT) = ? LIMIT 1`,
+          [candKey, candKey, clean]
+        );
+        if (row) {
+          const dj = typeof row.data_json === "string" ? JSON.parse(row.data_json || "{}") : row.data_json || {};
+          const sf = typeof row.standard_fields_json === "string" ? JSON.parse(row.standard_fields_json || "{}") : row.standard_fields_json || {};
+          resolved = normalizeOriginUrl(dj?.origin_domain) || normalizeOriginUrl(sf?.origin_domain) || null;
+        }
+      } catch {}
+      candOriginCache.set(candKey, resolved);
+      return resolved;
+    };
+
+    const normalizeMediaField = async (val: unknown): Promise<string | null> => {
+      if (!val || typeof val !== "string") return null;
+      const trimmed = val.trim();
+      if (!trimmed || /^(null|undefined)$/i.test(trimmed)) return null;
+      if (/^https?:\/\/(?:file|filestore)\.pro-talk\.ru\//i.test(trimmed)) return trimmed;
+      if (/\/files?\//i.test(trimmed)) {
+        const resolved = await resolveDirectFileUrl(db, trimmed);
+        return resolved || trimmed;
+      }
+      return trimmed;
+    };
+
+    for (const it of finalItems) {
+      if (!it.meta || typeof it.meta !== "object") continue;
+      for (const field of ["avatar_url", "image_url", "resume_url", "audio_url"] as const) {
+        if (it.meta[field]) {
+          const next = await normalizeMediaField(it.meta[field]);
+          if (next) it.meta[field] = next;
+        }
+      }
+      if (Array.isArray(it.meta.collage_urls)) {
+        it.meta.collage_urls = (
+          await Promise.all(it.meta.collage_urls.map((u: any) => normalizeMediaField(u)))
+        ).filter(Boolean);
+      }
+
+      if (emp) {
+        const rawCandidateId = String(
+          it.meta.candidate_id ||
+            it.meta.candidateId ||
+            (typeof it.link === "string" && it.link.match(/[?&]candidate=([^&]+)/i)?.[1]) ||
+            (typeof it.meta.crm_url === "string" && it.meta.crm_url.match(/[?&]candidate=([^&]+)/i)?.[1]) ||
+            ""
+        ).trim();
+        const decodedCand = rawCandidateId ? decodeURIComponent(rawCandidateId) : "";
+        const linkStr = typeof it.link === "string" ? it.link.trim() : "";
+        const metaCrmStr = typeof it.meta.crm_url === "string" ? it.meta.crm_url.trim() : "";
+
+        const needsLinkRepair =
+          (linkStr && (/\/emp\/crm/i.test(linkStr) || !/^https?:\/\//i.test(linkStr))) ||
+          (metaCrmStr && (/\/emp\/crm/i.test(metaCrmStr) || !/^https?:\/\//i.test(metaCrmStr)));
+
+        if (needsLinkRepair && (decodedCand || /\/crm/i.test(linkStr || metaCrmStr))) {
+          const candOrigin = await lookupCandOrigin(decodedCand || null);
+          const empFromLink =
+            linkStr.match(/\/emp(\d+)\/crm/i)?.[1] ||
+            metaCrmStr.match(/\/emp(\d+)\/crm/i)?.[1] ||
+            viewerEmpPub;
+          const repaired = buildEmployerCrmUrl(empFromLink, decodedCand || null, candOrigin);
+          if (linkStr && (/\/crm/i.test(linkStr) || !/^https?:\/\//i.test(linkStr))) {
+            it.link = repaired;
+          }
+          if (metaCrmStr || decodedCand) {
+            it.meta.crm_url = repaired;
+          }
+        }
+      }
+    }
+  } catch {}
+
   const unreadCount = finalItems.filter((x) => !x.read_at).length;
 
   return {
@@ -656,29 +790,57 @@ export async function markNotificationsRead(db: PgDBWrapper, req: Request, body:
       }
       try {
         await db.run(
-          `INSERT INTO notification_reads (id, item_id, user_id, read_at) VALUES (?, ?, ?, NOW())
+          `INSERT INTO notification_reads (item_id, user_id, read_at) VALUES (?, ?, NOW())
            ON CONFLICT (item_id, user_id) DO UPDATE SET read_at = NOW()`,
-          [genId("nr"), strId, viewerId]
+          [strId, viewerId]
         );
-      } catch {}
+      } catch (e: any) {
+        console.warn("[Notifications] Failed marking item read:", e?.message);
+      }
     }
   } else {
-    try {
-      await db.run(`UPDATE notifications SET read_at = NOW() WHERE read_at IS NULL`);
-    } catch {}
     if (emp) {
       try {
+        await db.run(
+          `UPDATE notifications SET read_at = NOW() WHERE read_at IS NULL AND (user_id = ? OR user_id = ?)`,
+          [emp.id, String(emp.public_id || "")]
+        );
+        const broadcastRows = await db.all(
+          `SELECT id FROM notifications WHERE (user_role = 'all' OR (user_role = 'employer' AND (user_id IS NULL OR user_id = ''))) ORDER BY created_at DESC NULLS LAST LIMIT 200`
+        );
+        for (const n of broadcastRows || []) {
+          await db.run(
+            `INSERT INTO notification_reads (item_id, user_id, read_at) VALUES (?, ?, NOW())
+             ON CONFLICT (item_id, user_id) DO UPDATE SET read_at = NOW()`,
+            [String(n.id), viewerId]
+          );
+        }
+      } catch {}
+      try {
         const txRows = await db.all(
-          `SELECT id FROM transactions WHERE (wallet_id IN (SELECT id FROM wallets WHERE employer_id = ? OR employer_id = ?) OR ref_id = ? OR ref_id = ? OR wallet_id = ? OR wallet_id = ?) LIMIT 200`,
+          `SELECT id FROM transactions WHERE (wallet_id IN (SELECT id FROM wallets WHERE employer_id = ? OR employer_id = ?) OR ref_id = ? OR ref_id = ? OR wallet_id = ? OR wallet_id = ?) ORDER BY created_at DESC NULLS LAST LIMIT 500`,
           [emp.id, String(emp.public_id || ""), emp.id, String(emp.public_id || ""), emp.id, String(emp.public_id || "")]
         );
         for (const t of txRows || []) {
           await db.run(
-            `INSERT INTO notification_reads (id, item_id, user_id, read_at) VALUES (?, ?, ?, NOW())
+            `INSERT INTO notification_reads (item_id, user_id, read_at) VALUES (?, ?, NOW())
              ON CONFLICT (item_id, user_id) DO UPDATE SET read_at = NOW()`,
-            [genId("nr"), `tx_${t.id}`, viewerId]
+            [`tx_${t.id}`, viewerId]
           );
         }
+      } catch (e: any) {
+        console.warn("[Notifications] Failed marking tx read:", e?.message);
+      }
+    } else if (cand) {
+      try {
+        await db.run(
+          `UPDATE notifications SET read_at = NOW() WHERE read_at IS NULL AND (user_id = ? OR user_id = ?)`,
+          [cand.id, String(cand.public_id || "")]
+        );
+      } catch {}
+    } else {
+      try {
+        await db.run(`UPDATE notifications SET read_at = NOW() WHERE read_at IS NULL`);
       } catch {}
     }
   }

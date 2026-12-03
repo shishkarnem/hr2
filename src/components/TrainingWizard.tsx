@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { resolveActiveEmployerId } from "@/lib/actorSession";
+import { resolveActiveEmployerId, resolveBlockAntiAiFlag } from "@/lib/actorSession";
 import {
   GraduationCap,
   RefreshCw,
@@ -48,6 +48,7 @@ import {
   Mic,
   AlertCircle,
   Copy,
+  ShieldAlert,
 } from "lucide-react";
 import CopyTrainingModal from "./training/CopyTrainingModal";
 import { RichTrainingMaterialCard } from "@/components/RichTrainingMarkdown";
@@ -108,7 +109,14 @@ const STAGES: { key: Stage; title: string; hint: string }[] = [
 
 export type QuestionKind = "choice" | "multichoice" | "string" | "paragraph" | "text";
 
-type BlockRow = { id: string; project_id: string; stage: string; title: string; materials_md: string | null };
+type BlockRow = {
+  id: string;
+  project_id: string;
+  stage: string;
+  title: string;
+  materials_md: string | null;
+  anti_ai_enabled?: boolean | number | string | null;
+};
 type QuestionRow = {
   id: string;
   kind: QuestionKind;
@@ -119,7 +127,14 @@ type QuestionRow = {
   expected_answer?: string | null;
   explanation?: string;
 };
-type TestRow = { id?: string; questions: QuestionRow[]; pass_score: number; total_score: number; shuffle: boolean };
+type TestRow = {
+  id?: string;
+  questions: QuestionRow[];
+  pass_score: number;
+  total_score: number;
+  shuffle: boolean;
+  anti_ai_enabled: boolean;
+};
 
 export function normalizeQuestionsList(raw: any): QuestionRow[] {
   let list: any[] = [];
@@ -276,7 +291,13 @@ export default function TrainingWizard({
   ]);
   const [activeSubpageIdx, setActiveSubpageIdx] = useState<number>(0);
 
-  const [test, setTest] = useState<TestRow>({ questions: [], pass_score: 70, total_score: 100, shuffle: true });
+  const [test, setTest] = useState<TestRow>({
+    questions: [],
+    pass_score: 70,
+    total_score: 100,
+    shuffle: true,
+    anti_ai_enabled: false,
+  });
 
   // Uploaded source text for active subpage
   const [subpageSourceText, setSubpageSourceText] = useState<string>("");
@@ -741,12 +762,18 @@ export default function TrainingWizard({
       const hasQuizInDb = Boolean(tests && parsedQuestions.length > 0);
       setHasSavedTest(hasQuizInDb);
 
+      const resolvedAntiAi =
+        tests && (tests as any)?.anti_ai_enabled !== undefined && (tests as any)?.anti_ai_enabled !== null
+          ? resolveBlockAntiAiFlag(tests)
+          : resolveBlockAntiAiFlag(b);
+
       setTest({
         id: (tests as any)?.id,
         questions: parsedQuestions,
         pass_score: Number((tests as any)?.pass_score || (tests as any)?.passing_score) || 70,
         total_score: (tests as any)?.total_score || parsedQuestions.reduce((s, q) => s + (q.points || 5), 0) || 100,
         shuffle: (tests as any)?.shuffle_questions !== false,
+        anti_ai_enabled: Boolean(resolvedAntiAi),
       });
     })();
     return () => { cancelled = true; };
@@ -994,6 +1021,7 @@ export default function TrainingWizard({
             content: serialized,
             subpages_json: subpages,
             pass_score: test.pass_score || (block as any)?.pass_score || 70,
+            anti_ai_enabled: test.anti_ai_enabled,
           }),
         });
         if (sqlRes.ok) {
@@ -1010,9 +1038,16 @@ export default function TrainingWizard({
       // 2. Also sync to database if accessible
       try {
         if (block?.id) {
-          await dbClient.from("training_blocks").update({ materials_md: serialized, title: stageTitle }).eq("id", block.id);
+          await (dbClient as any)
+            .from("training_blocks")
+            .update({
+              materials_md: serialized,
+              title: stageTitle,
+              anti_ai_enabled: test.anti_ai_enabled ? 1 : 0,
+            })
+            .eq("id", block.id);
         } else {
-          const { data, error } = await dbClient
+          const { data } = await (dbClient as any)
             .from("training_blocks")
             .insert({
               project_id: project.id,
@@ -1021,6 +1056,7 @@ export default function TrainingWizard({
               title: stageTitle,
               materials_md: serialized,
               pass_score: test.pass_score || (block as any)?.pass_score || 70,
+              anti_ai_enabled: test.anti_ai_enabled ? 1 : 0,
             })
             .select("*")
             .single();
@@ -1079,6 +1115,80 @@ export default function TrainingWizard({
     }
   };
 
+  const toggleTrainingAntiAi = async () => {
+    if (!project) return;
+    const prevVal = Boolean(test.anti_ai_enabled);
+    const nextVal = !prevVal;
+    setTest((t) => ({ ...t, anti_ai_enabled: nextVal }));
+    try {
+      const stageTitle = STAGES.find((s) => s.key === stage)?.title || "Обучение";
+      const serialized = serializeSubpages(subpages);
+      const blkRes = await fetch("/api/training-blocks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: block?.id,
+          project_id: project.id,
+          public_id: (project as any).public_id || (project as any).publicId || project.id,
+          stage,
+          title: stageTitle,
+          materials_md: serialized,
+          content: serialized,
+          subpages_json: subpages,
+          pass_score: test.pass_score || (block as any)?.pass_score || 70,
+          anti_ai_enabled: nextVal,
+        }),
+      });
+      if (!blkRes.ok) {
+        throw new Error(`HTTP ${blkRes.status}`);
+      }
+      const savedBlk = await blkRes.json().catch(() => null);
+      if (savedBlk?.id) {
+        setBlock(savedBlk);
+      }
+
+      if (test.id || test.questions.length > 0) {
+        const total = test.questions.reduce((s, q) => s + (q.points || 5), 0) || test.total_score || 100;
+        const tstRes = await fetch("/api/training-tests", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: test.id,
+            project_id: project.id,
+            stage,
+            questions: test.questions,
+            pass_score: test.pass_score || 70,
+            total_score: total,
+            shuffle_questions: test.shuffle,
+            anti_ai_enabled: nextVal,
+          }),
+        });
+        if (!tstRes.ok) {
+          throw new Error(`HTTP ${tstRes.status}`);
+        }
+        const savedTst = await tstRes.json().catch(() => null);
+        if (savedTst?.id && !test.id) {
+          setTest((t) => ({ ...t, id: savedTst.id }));
+        }
+      }
+
+      addAuditEvent(
+        "info",
+        "Защита от нейросетей",
+        `${stageTitle}: ${nextVal ? "включена (балл снижается в 2 раза при обнаружении ИИ)" : "выключена"}`
+      );
+      toast.success(
+        nextVal
+          ? "Проверка на использование нейросетей включена и сохранена в базе данных"
+          : "Проверка на использование нейросетей отключена и сохранена в базе данных"
+      );
+    } catch (e: any) {
+      setTest((t) => ({ ...t, anti_ai_enabled: prevVal }));
+      addAuditEvent("warning", "Ошибка сохранения защиты от ИИ", e?.message || "");
+      toast.error("Не удалось сохранить настройку проверки ИИ в базе данных");
+    }
+  };
+
   const generateTest = async () => {
     if (!project) return;
     setBusyTest(true);
@@ -1107,6 +1217,7 @@ export default function TrainingWizard({
               wishes: wishesTest || undefined,
               materials_text: allSubpagesText,
               pass_score: test.pass_score > 0 ? test.pass_score : undefined,
+              anti_ai_enabled: test.anti_ai_enabled,
               use_promax: attempt > 0,
             }),
           });
@@ -1120,6 +1231,7 @@ export default function TrainingWizard({
             count: number;
             total_score: number;
             pass_score: number;
+            anti_ai_enabled?: boolean;
             questions: QuestionRow[];
           };
         },
@@ -1129,12 +1241,14 @@ export default function TrainingWizard({
             const rawQs = data?.questions || data?.questions_json;
             const normalized = normalizeQuestionsList(rawQs);
             if (normalized.length > 0) {
+              const effAnti = data?.anti_ai_enabled !== undefined ? resolveBlockAntiAiFlag(data) : test.anti_ai_enabled;
               setTest({
                 id: data.id,
                 questions: normalized,
                 pass_score: (Number(data.pass_score) > 0 ? Number(data.pass_score) : test.pass_score) || 70,
                 total_score: data.total_score || normalized.reduce((s, q) => s + (q.points || 5), 0) || 100,
                 shuffle: true,
+                anti_ai_enabled: Boolean(effAnti),
               });
               setHasSavedTest(true);
               addAuditEvent("success", "Робот Рекрутер", "Тест сгенерирован резервной моделью");
@@ -1148,12 +1262,14 @@ export default function TrainingWizard({
       if (r.questions && Array.isArray(r.questions) && r.questions.length > 0) {
         const normalized = normalizeQuestionsList(r.questions);
         const effPassScore = (Number(r.pass_score) > 0 ? Number(r.pass_score) : test.pass_score) || 70;
+        const effAnti = r.anti_ai_enabled !== undefined ? resolveBlockAntiAiFlag(r) : test.anti_ai_enabled;
         setTest({
           id: r.id,
           questions: normalized,
           pass_score: effPassScore,
           total_score: r.total_score || normalized.reduce((s, q) => s + (q.points || 5), 0) || 100,
           shuffle: true,
+          anti_ai_enabled: Boolean(effAnti),
         });
         setHasSavedTest(true);
 
@@ -1167,6 +1283,7 @@ export default function TrainingWizard({
             pass_score: effPassScore,
             total_score: r.total_score || 100,
             shuffle_questions: true,
+            anti_ai_enabled: effAnti ? 1 : 0,
             updated_at: new Date().toISOString(),
           });
         } catch (sbErr) {
@@ -1178,12 +1295,14 @@ export default function TrainingWizard({
           const t = await resp.json();
           if (t) {
             const parsed = normalizeQuestionsList(t.questions || t.questions_json);
+            const effAnti = t.anti_ai_enabled !== undefined ? resolveBlockAntiAiFlag(t) : test.anti_ai_enabled;
             setTest({
               id: t.id,
               questions: parsed,
               pass_score: t.pass_score || 70,
               total_score: t.total_score || parsed.reduce((s, q) => s + (q.points || 5), 0) || 100,
               shuffle: t.shuffle_questions !== 0,
+              anti_ai_enabled: Boolean(effAnti),
             });
             if (parsed.length > 0) {
               setHasSavedTest(true);
@@ -1213,6 +1332,7 @@ export default function TrainingWizard({
           pass_score: test.pass_score,
           total_score: total,
           shuffle_questions: test.shuffle,
+          anti_ai_enabled: test.anti_ai_enabled ? 1 : 0,
         }).eq("id", test.id);
       } else {
         const { data, error } = await (dbClient as any).from("training_stage_tests").insert({
@@ -1222,6 +1342,7 @@ export default function TrainingWizard({
           pass_score: test.pass_score,
           total_score: total,
           shuffle_questions: test.shuffle,
+          anti_ai_enabled: test.anti_ai_enabled ? 1 : 0,
         }).select("*").single();
         if (error) throw error;
         savedId = (data as any)?.id;
@@ -1229,22 +1350,22 @@ export default function TrainingWizard({
       }
 
       // Sync to ProTalk PG on the server to prevent data loss across restarts
-      try {
-        await fetch("/api/training-tests", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: savedId,
-            project_id: project.id,
-            stage,
-            questions: test.questions,
-            pass_score: test.pass_score,
-            total_score: total,
-            shuffle_questions: test.shuffle,
-          }),
-        });
-      } catch (sqlSyncErr) {
-        console.warn("[TrainingWizard] ProTalk PG sync notice:", sqlSyncErr);
+      const pgTestRes = await fetch("/api/training-tests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: savedId,
+          project_id: project.id,
+          stage,
+          questions: test.questions,
+          pass_score: test.pass_score,
+          total_score: total,
+          shuffle_questions: test.shuffle,
+          anti_ai_enabled: test.anti_ai_enabled,
+        }),
+      });
+      if (!pgTestRes.ok) {
+        throw new Error(`HTTP ${pgTestRes.status}`);
       }
 
       setHasSavedTest(true);
@@ -1455,6 +1576,7 @@ export default function TrainingWizard({
             questions: questionsToGrade,
             pass_score: test.pass_score || 70,
             total_score: test.total_score || 100,
+            anti_ai_enabled: test.anti_ai_enabled,
             is_preview: true,
             employer_id: storedEmpId,
             employer_public_id: storedEmpId,
@@ -2562,6 +2684,31 @@ export default function TrainingWizard({
                     <span className="text-sm text-white font-bold block">Случайный порядок вопросов</span>
                     <span className="text-sm text-slate-300 block">При каждой попытке вопросы перемешиваются</span>
                   </div>
+                </label>
+              </div>
+
+              {/* Anti-AI Protection Checkbox (saved directly to DB in real time) */}
+              <div className="pt-1">
+                <label className="flex items-start gap-3.5 cursor-pointer bg-transparent backdrop-blur-xl border border-[#E7C768]/45 rounded-2xl p-3.5">
+                  <input
+                    type="checkbox"
+                    data-testid={`tw-anti-ai-${stage}`}
+                    checked={test.anti_ai_enabled}
+                    onChange={toggleTrainingAntiAi}
+                    className="mt-0.5 w-5 h-5 accent-[#E7C768] rounded cursor-pointer shrink-0"
+                  />
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <div className="text-sm font-bold bg-gradient-to-r from-[#F4EE8E] via-[#E7C768] to-[#D99E41] bg-clip-text text-transparent flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-[#E7C768] shrink-0" />
+                      <span>Защита от нейросетей (проверять текстовые ответы на генерацию ИИ и снижать балл в 2 раза)</span>
+                    </div>
+                    <p className="text-sm text-white/90 leading-relaxed">
+                      Настройка сохраняется в базу данных в реальном времени и учитывается при проверке открытых вопросов аттестации. При отключении ответы кандидатов не проверяются на признаки генерации ИИ.
+                    </p>
+                  </div>
+                  <span className="px-3 py-1 rounded-xl border border-[#E7C768]/50 text-sm font-bold text-[#E7C768] shrink-0">
+                    {test.anti_ai_enabled ? "Активна (÷2)" : "Выкл."}
+                  </span>
                 </label>
               </div>
 

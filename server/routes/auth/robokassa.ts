@@ -348,20 +348,16 @@ async function completeRobokassaPayment(
 
   try {
     const adminTgId = process.env.ADMIN_TELEGRAM_ID || "169262990";
-    const msg =
-      `<b>⚡️ Успешная оплата через Робокассу!</b>\n\n` +
-      `<b>🧾 Счет:</b> <code>#${invId}</code>\n` +
-      `<b>👤 Работодатель:</b> ${emp.name || emp.display_name || emp.email || "Работодатель"} (ID: <code>${emp.public_id || emp.id}</code>)\n` +
-      `<b>💵 Сумма:</b> <b>${rub.toLocaleString("ru-RU")} ₽</b>\n` +
-      `<b>🪙 Зачислено:</b> <b>+${totalAdded.toLocaleString("ru-RU")} RR</b>\n` +
-      `<b>📦 Позиция в чеке:</b> <code>Цифровые единицы RR</code> (НДС: null)\n` +
-      `<b>🕒 Время:</b> ${new Date().toLocaleString("ru-RU")}`;
-    await sendTelegramMessage({
-      chatId: adminTgId,
-      text: msg,
-      parseMode: "HTML",
-      button: { text: "💳 Открыть оплаты в админке", url: "/admin" },
+    const { buildRobokassaPaymentRichPayload, sendTelegramRichMessage } = await import("../../services/telegramRich");
+    const richPayload = buildRobokassaPaymentRichPayload({
+      invId: String(invId),
+      empName: emp.name || emp.display_name || emp.email || "Работодатель",
+      empPublicId: String(emp.public_id || emp.id),
+      rub,
+      totalAdded,
+      dateStr: new Date().toLocaleString("ru-RU"),
     });
+    await sendTelegramRichMessage({ chatId: adminTgId, payload: richPayload });
   } catch (tgErr: any) {
     console.warn("[Telegram notify error]:", tgErr?.message);
   }

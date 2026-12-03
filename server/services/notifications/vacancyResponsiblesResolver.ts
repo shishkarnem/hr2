@@ -271,21 +271,46 @@ export async function dispatchVacancyBellAndPushToResponsibles(
     linkBuilder?: (empPubId: string) => string;
     defaultLink?: string;
     meta?: Record<string, any>;
+    pushImage?: string | null;
+    pushActions?: Array<{ action: string; title: string; url?: string }>;
   }
 ) {
-  const { dispatchUserNotification } = await import("../push/pushService");
+  const {
+    dispatchUserNotification,
+    parseNotificationsConfig,
+    parseVacancyNotificationsConfig,
+    isVacancyChannelEnabledForEvent,
+  } = await import("../push/pushService");
   let projRow = params.projRow || null;
   if (!projRow && params.projectId) {
     const pid = String(params.projectId).trim();
     const cleanPid = pid.replace(/^vac_?/i, "").trim();
     projRow = await db.get(
-      `SELECT id, public_id, employer_id, responsible_employer_id, responsible_employer_ids, company_id, role_name
+      `SELECT id, public_id, slug, employer_id, responsible_employer_id, responsible_employer_ids, company_id, role_name, notifications_config
        FROM projects WHERE id = ? OR CAST(public_id AS TEXT) = ? OR id = ? OR CAST(public_id AS TEXT) = ? LIMIT 1`,
       [pid, pid, cleanPid, cleanPid]
     );
+  } else if (projRow && projRow.notifications_config === undefined && projRow.id) {
+    try {
+      const cfgRow = await db.get(`SELECT notifications_config FROM projects WHERE id = ? LIMIT 1`, [
+        String(projRow.id),
+      ]);
+      if (cfgRow) projRow = { ...projRow, notifications_config: cfgRow.notifications_config };
+    } catch {}
   }
 
   const responsibles = await resolveVacancyResponsibleEmployers(db, projRow, params.fallbackEmpId);
+  const primaryProfileCfg = responsibles[0]?.empRow
+    ? parseNotificationsConfig(responsibles[0].empRow.notifications_config, "employer")
+    : null;
+  const vacCfg = parseVacancyNotificationsConfig(projRow?.notifications_config, primaryProfileCfg);
+  const vacancyOverrides = vacCfg.custom_enabled
+    ? {
+        bell: isVacancyChannelEnabledForEvent(vacCfg, params.eventKey, "bell"),
+        push: isVacancyChannelEnabledForEvent(vacCfg, params.eventKey, "push"),
+      }
+    : undefined;
+
   const results: Array<{
     employer: ResolvedResponsibleEmployer;
     dispatched: Awaited<ReturnType<typeof dispatchUserNotification>>;
@@ -301,6 +326,18 @@ export async function dispatchVacancyBellAndPushToResponsibles(
       new Set([String(resp.id), String(resp.public_id), String(resp.empRow?.user_id || "")].filter(Boolean))
     );
 
+    const defaultActions =
+      params.pushActions && params.pushActions.length > 0
+        ? params.pushActions
+        : [
+            { action: "open_crm", title: "Открыть в CRM", url: link },
+            ...(params.meta?.vacancy_url
+              ? [{ action: "open_vacancy", title: "Вакансия", url: String(params.meta.vacancy_url) }]
+              : []),
+          ];
+
+    const metaForResp = { ...(params.meta || {}), crm_url: link };
+
     const dispatched = await dispatchUserNotification(db, {
       ownerType: "employer",
       ownerIds,
@@ -309,7 +346,10 @@ export async function dispatchVacancyBellAndPushToResponsibles(
       title: params.title,
       body: params.body,
       link,
-      meta: params.meta,
+      meta: metaForResp,
+      pushImage: params.pushImage,
+      pushActions: defaultActions,
+      channelOverrides: vacancyOverrides,
     });
     results.push({ employer: resp, dispatched });
   }

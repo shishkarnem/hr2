@@ -789,3 +789,332 @@ body {
   filter: brightness(1.2) !important;
 }
 
+/* ============================================================
+   CONTRACTS GOOGLE DOCS EDITOR — A4 White Sheet & ProseMirror
+   ============================================================ */
+.contract-a4-paper {
+  background: #ffffff;
+  color: #111827;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(231, 199, 104, 0.35);
+}
+
+.contract-a4-paper .ProseMirror,
+.contract-a4-stack .ProseMirror,
+.contract-a4-paper .contract-a4-content {
+  outline: none;
+  min-height: 120px;
+  color: #111827;
+  line-height: 1.45;
+  overflow-wrap: break-word;
+  word-break: normal;
+  position: relative;
+  isolation: isolate;
+}
+
+.contract-a4-paper .ProseMirror::after,
+.contract-a4-stack .ProseMirror::after,
+.contract-a4-paper .contract-a4-content::after {
+  content: "";
+  display: table;
+  clear: both;
+}
+
+.contract-a4-paper .contract-hf-editor .ProseMirror,
+.contract-a4-stack .contract-hf-editor .ProseMirror {
+  min-height: 24px !important;
+  line-height: 1.35;
+}
+
+.contract-a4-paper .ProseMirror p,
+.contract-a4-stack .ProseMirror p,
+.contract-a4-paper .contract-a4-content p {
+  margin: 0 0 6pt 0;
+}
+
+.contract-a4-paper .contract-hf-editor .ProseMirror p,
+.contract-a4-stack .contract-hf-editor .ProseMirror p {
+  margin: 0 0 2pt 0;
+}
+
+.contract-a4-paper .ProseMirror h1,
+.contract-a4-stack .ProseMirror h1,
+.contract-a4-paper .contract-a4-content h1 {
+  font-size: 16pt;
+  font-weight: 700;
+  margin: 10pt 0 6pt 0;
+}
+
+.contract-a4-paper .ProseMirror h2,
+.contract-a4-stack .ProseMirror h2,
+.contract-a4-paper .contract-a4-content h2 {
+  font-size: 13pt;
+  font-weight: 700;
+  margin: 10pt 0 6pt 0;
+}
+
+.contract-a4-paper .ProseMirror h3,
+.contract-a4-stack .ProseMirror h3,
+.contract-a4-paper .contract-a4-content h3 {
+  font-size: 11.5pt;
+  font-weight: 700;
+  margin: 8pt 0 4pt 0;
+}
+
+.contract-a4-paper .ProseMirror ul,
+.contract-a4-stack .ProseMirror ul,
+.contract-a4-paper .contract-a4-content ul {
+  list-style-type: disc;
+  padding-left: 18pt;
+  margin: 4pt 0 8pt 0;
+}
+
+.contract-a4-paper .ProseMirror ol,
+.contract-a4-stack .ProseMirror ol,
+.contract-a4-paper .contract-a4-content ol {
+  list-style-type: decimal;
+  padding-left: 18pt;
+  margin: 4pt 0 8pt 0;
+}
+
+.contract-a4-paper .ProseMirror table,
+.contract-a4-stack .ProseMirror table,
+.contract-a4-paper .contract-a4-content table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6pt 0;
+  table-layout: fixed;
+}
+
+.contract-a4-paper .ProseMirror td,
+.contract-a4-paper .ProseMirror th,
+.contract-a4-stack .ProseMirror td,
+.contract-a4-stack .ProseMirror th,
+.contract-a4-paper .contract-a4-content td,
+.contract-a4-paper .contract-a4-content th {
+  border: 1px solid #4b5563;
+  padding: 4pt 6pt;
+  vertical-align: top;
+  position: relative;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.contract-a4-paper .ProseMirror td p,
+.contract-a4-paper .ProseMirror th p,
+.contract-a4-stack .ProseMirror td p,
+.contract-a4-stack .ProseMirror th p,
+.contract-a4-paper .contract-a4-content td p,
+.contract-a4-paper .contract-a4-content th p {
+  margin: 0 0 2pt 0;
+}
+
+.contract-a4-paper .ProseMirror td p:last-child,
+.contract-a4-paper .ProseMirror th p:last-child,
+.contract-a4-stack .ProseMirror td p:last-child,
+.contract-a4-stack .ProseMirror th p:last-child,
+.contract-a4-paper .contract-a4-content td p:last-child,
+.contract-a4-paper .contract-a4-content th p:last-child {
+  margin-bottom: 0;
+}
+
+.contract-a4-paper .ProseMirror table[data-borderless="true"] td,
+.contract-a4-paper .ProseMirror table[data-borderless="true"] th,
+.contract-a4-stack .ProseMirror table[data-borderless="true"] td,
+.contract-a4-stack .ProseMirror table[data-borderless="true"] th,
+.contract-a4-paper .contract-a4-content table[data-borderless="true"] td,
+.contract-a4-paper .contract-a4-content table[data-borderless="true"] th {
+  border: none !important;
+}
+
+.contract-a4-paper .ProseMirror th,
+.contract-a4-stack .ProseMirror th,
+.contract-a4-paper .contract-a4-content th {
+  background-color: #f3f4f6;
+  font-weight: 700;
+}
+
+.contract-a4-paper .ProseMirror .selectedCell::after,
+.contract-a4-stack .ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(231, 199, 104, 0.25);
+  pointer-events: none;
+}
+
+.contract-a4-paper .ProseMirror img,
+.contract-a4-stack .ProseMirror img,
+.contract-a4-paper .contract-a4-content img {
+  max-width: 100%;
+  display: inline-block;
+  cursor: pointer;
+}
+
+.contract-a4-paper .ProseMirror img.ProseMirror-selectednode,
+.contract-a4-stack .ProseMirror img.ProseMirror-selectednode {
+  outline: 2px solid #d99e41;
+  outline-offset: 2px;
+}
+
+.contract-a4-paper .contract-macro-chip,
+.contract-a4-stack .contract-macro-chip {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.contract-a4-paper .contract-macro-chip:hover,
+.contract-a4-stack .contract-macro-chip:hover {
+  box-shadow: 0 0 0 2px rgba(217, 158, 65, 0.55);
+}
+
+.contract-a4-paper.show-macros .contract-macro-chip,
+.contract-a4-stack.show-macros .contract-macro-chip {
+  background: rgba(231, 199, 104, 0.28);
+  border: 1px dashed #b45309;
+  color: #78350f;
+}
+
+.contract-a4-paper .contract-page-break,
+.contract-a4-stack .contract-page-break {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 6px 0;
+  border-top: 2px dashed #9ca3af;
+  padding-top: 3px;
+  color: #6b7280;
+  font-size: 11px;
+  user-select: none;
+}
+
+.contract-a4-paper .ProseMirror blockquote,
+.contract-a4-stack .ProseMirror blockquote,
+.contract-a4-paper .contract-a4-content blockquote {
+  border-left: 3px solid #d99e41;
+  padding-left: 12pt;
+  margin: 6pt 0;
+  color: #374151;
+  font-style: italic;
+}
+
+.contract-a4-paper .ProseMirror code,
+.contract-a4-stack .ProseMirror code,
+.contract-a4-paper .contract-a4-content code {
+  font-family: "Courier New", monospace;
+  background-color: #f3f4f6;
+  padding: 1pt 4pt;
+  border-radius: 3px;
+  font-size: 0.92em;
+}
+
+.contract-a4-paper .ProseMirror ul[data-type="taskList"],
+.contract-a4-stack .ProseMirror ul[data-type="taskList"],
+.contract-a4-paper .contract-a4-content ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 4pt;
+  margin: 4pt 0 8pt 0;
+}
+
+.contract-a4-paper .ProseMirror ul[data-type="taskList"] li,
+.contract-a4-stack .ProseMirror ul[data-type="taskList"] li,
+.contract-a4-paper .contract-a4-content ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 4pt;
+}
+
+.contract-a4-paper .ProseMirror ul[data-type="taskList"] li > label,
+.contract-a4-stack .ProseMirror ul[data-type="taskList"] li > label,
+.contract-a4-paper .contract-a4-content ul[data-type="taskList"] li > label {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  user-select: none;
+}
+
+.contract-a4-paper .ProseMirror ul[data-type="taskList"] li > div,
+.contract-a4-stack .ProseMirror ul[data-type="taskList"] li > div,
+.contract-a4-paper .contract-a4-content ul[data-type="taskList"] li > div {
+  flex: 1 1 auto;
+}
+
+.contract-a4-paper .ProseMirror div[data-columns],
+.contract-a4-stack .ProseMirror div[data-columns] {
+  border: 1px dashed rgba(148, 163, 184, 0.55);
+  padding: 6px 8px;
+  border-radius: 4px;
+}
+
+.contract-a4-paper .ProseMirror table[data-borderless="true"] td,
+.contract-a4-paper .ProseMirror table[data-borderless="true"] th,
+.contract-a4-paper .ProseMirror table[style*="border: none"] td,
+.contract-a4-paper .ProseMirror table[style*="border:none"] td,
+.contract-a4-stack .ProseMirror table[data-borderless="true"] td,
+.contract-a4-stack .ProseMirror table[data-borderless="true"] th,
+.contract-a4-stack .ProseMirror table[style*="border: none"] td,
+.contract-a4-stack .ProseMirror table[style*="border:none"] td {
+  border: 1px dashed rgba(156, 163, 175, 0.45);
+}
+
+.contract-a4-paper .contract-a4-content table[data-borderless="true"] td,
+.contract-a4-paper .contract-a4-content table[data-borderless="true"] th,
+.contract-a4-paper .contract-a4-content table[style*="border: none"] td,
+.contract-a4-paper .contract-a4-content table[style*="border:none"] td {
+  border: none !important;
+}
+
+/* Живые курсоры и выделения соавторов (Yjs CollaborationCaret) */
+.collaboration-carets__caret {
+  border-left: 2px solid #d99e41;
+  border-right: 2px solid #d99e41;
+  margin-left: -1px;
+  margin-right: -1px;
+  pointer-events: none;
+  position: relative;
+  word-break: normal;
+}
+
+.collaboration-carets__label {
+  border-radius: 6px 6px 6px 0;
+  color: #17344f;
+  font-family: "Inter", sans-serif;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 700;
+  left: -1px;
+  line-height: normal;
+  padding: 2px 6px;
+  position: absolute;
+  top: -1.45em;
+  user-select: none;
+  white-space: nowrap;
+  z-index: 15;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+
+.collaboration-carets__selection {
+  border-radius: 2px;
+}
+
+@media print {
+  .contract-no-print,
+  .collaboration-carets__label,
+  .collaboration-carets__caret {
+    display: none !important;
+  }
+  .contract-a4-paper {
+    box-shadow: none !important;
+    margin: 0 !important;
+    transform: none !important;
+  }
+  .contract-a4-paper .ProseMirror table[data-borderless="true"] td,
+  .contract-a4-paper .ProseMirror table[data-borderless="true"] th {
+    border: none !important;
+  }
+}
+
+

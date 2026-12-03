@@ -12,7 +12,7 @@ import React from "react";
 type AnyObj = Record<string, any>;
 
 const FORBIDDEN_KEYS = new Set([
-  "risks", "red_flags", "gaps", "matches", "verdict", "fit_score",
+  "risks", "red_flags", "green_flags", "gaps", "matches", "verdict", "fit_score",
   "confidence", "recommendation", "employer_wishes_alignment",
   "employer_wishes", "interview_focus", "executive_summary",
 ]);
@@ -42,17 +42,17 @@ export default function CandidateOverallReport({
   return (
     <div
       data-testid="candidate-overall-summary"
-      className="bg-[#1E4468]/20 border border-white/10 rounded-2xl p-4 space-y-3 text-left"
+      className="bg-transparent backdrop-blur-xl border border-white/25 rounded-2xl p-4 space-y-3 text-left"
     >
-      <div className="text-[11px] font-mono uppercase tracking-wider text-[#E7C768]">
+      <div className="text-[14px] font-bold text-[#E7C768]">
         Итог по пройденным этапам
       </div>
       <p className="text-[14px] text-white/95 leading-relaxed whitespace-pre-wrap">{summary}</p>
 
       {strengths.length > 0 && (
         <div>
-          <div className="text-[11px] font-mono uppercase tracking-wider text-emerald-300 mb-1">Сильные стороны</div>
-          <ul className="text-[13px] text-white list-disc pl-5 space-y-0.5">
+          <div className="text-[14px] font-bold text-[#E7C768] mb-1">Сильные стороны</div>
+          <ul className="text-[14px] text-white list-disc pl-5 space-y-0.5">
             {strengths.map((s, i) => <li key={i}>{s}</li>)}
           </ul>
         </div>
@@ -60,8 +60,8 @@ export default function CandidateOverallReport({
 
       {areas.length > 0 && (
         <div>
-          <div className="text-[11px] font-mono uppercase tracking-wider text-amber-300 mb-1">Что можно усилить</div>
-          <ul className="text-[13px] text-white list-disc pl-5 space-y-0.5">
+          <div className="text-[14px] font-bold text-white/90 mb-1">Что можно усилить</div>
+          <ul className="text-[14px] text-white list-disc pl-5 space-y-0.5">
             {areas.map((s, i) => <li key={i}>{s}</li>)}
           </ul>
         </div>
@@ -69,8 +69,8 @@ export default function CandidateOverallReport({
 
       {stageFb.length > 0 && (
         <div>
-          <div className="text-[11px] font-mono uppercase tracking-wider text-slate-300 mb-1">По этапам</div>
-          <ul className="text-[13px] text-white space-y-0.5">
+          <div className="text-[14px] font-bold text-white/90 mb-1">По этапам</div>
+          <ul className="text-[14px] text-white space-y-0.5">
             {stageFb.map((it: any, i: number) => (
               <li key={i}><b>{String(it.stage || "")}:</b> {String(it.conclusion || "")}</li>
             ))}
@@ -80,15 +80,15 @@ export default function CandidateOverallReport({
 
       {next.length > 0 && (
         <div>
-          <div className="text-[11px] font-mono uppercase tracking-wider text-[#E7C768] mb-1">Следующие шаги</div>
-          <ul className="text-[13px] text-white list-disc pl-5 space-y-0.5">
+          <div className="text-[14px] font-bold text-[#E7C768] mb-1">Следующие шаги</div>
+          <ul className="text-[14px] text-white list-disc pl-5 space-y-0.5">
             {next.map((s, i) => <li key={i}>{s}</li>)}
           </ul>
         </div>
       )}
 
       {missing.length > 0 && (
-        <div className="text-[12px] text-slate-300">
+        <div className="text-[14px] text-white/80">
           Недостаточно данных по этапам: {missing.join(", ")}.
         </div>
       )}

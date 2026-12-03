@@ -86,20 +86,34 @@ export async function executeDatabaseBackup(reason = "Автоматически
     const config = await getTelegramBotConfig();
     const adminId = config.adminTelegramId || "169262990";
 
-    const result = await sendTelegramDocument({
-      chatId: adminId,
-      fileBuffer: zipBuffer,
-      filename: zipFilename,
-      caption,
-      button: { text: "🛠 Открыть админ-панель", url: "/admin" },
+    const { buildBackupRichPayload, sendTelegramRichMessage } = await import("./telegramRich");
+    const richPayload = buildBackupRichPayload({
+      databaseName: PROTALK_CONFIG.database,
+      appVersion,
+      reason,
+      mskTimeStr,
+      tablesCount: jsonDump.tablesCount,
+      totalRows: jsonDump.totalRows,
+      zipSizeKb,
+      zipBuffer,
+      zipFilename,
     });
+
+    let result = await sendTelegramRichMessage({ chatId: adminId, payload: richPayload, timeoutMs: 35000 });
+    if (!result.ok) {
+      result = await sendTelegramDocument({
+        chatId: adminId,
+        fileBuffer: zipBuffer,
+        filename: zipFilename,
+        caption,
+      });
+    }
 
     if (!result.ok) {
       console.error("[Backup] Failed to send backup ZIP to Telegram:", result.error);
       await sendTelegramMessage({
         chatId: adminId,
         text: `⚠️ <b>Ошибка отправки бэкапа в Telegram!</b>\n${result.error || "Неизвестная ошибка"}`,
-        button: { text: "🛠 Открыть админ-панель", url: "/admin" },
       });
       return {
         success: false,

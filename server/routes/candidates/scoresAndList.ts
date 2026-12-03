@@ -4,6 +4,7 @@ import {
   extractStandardFieldsFromCandidateRow,
   extractCustomFieldsFromCandidateRow,
 } from "../../../src/lib/candidateFields";
+import { isStaleResumeErrorText } from "../../aiHelpers/common";
 
 export const scoresAndListRouter = Router();
 
@@ -87,7 +88,12 @@ scoresAndListRouter.get(["/candidate/scores", "/candidates/scores"], async (req:
     const situationsFeedback = parseFb(
       scoreRow?.candidate_situations_feedback || scoreRow?.situations_feedback || cand.situations_ai_feedback
     );
-    const assessmentSummary = scoreRow?.assessment_summary || "";
+    const rawAssessmentSummary = scoreRow?.assessment_summary || "";
+    const hasRealScore = (resumeScore != null && resumeScore > 0) || (overallScore != null && overallScore > 0);
+    const assessmentSummary =
+      hasRealScore && isStaleResumeErrorText(rawAssessmentSummary)
+        ? String((typeof resumeFeedback === "object" && resumeFeedback?.summary) || "")
+        : rawAssessmentSummary;
 
     const scoresObj = {
       overallScore: overallScore ?? 0,
@@ -270,7 +276,11 @@ scoresAndListRouter.get(["/candidates", "/candidate"], async (req: Request, res:
           checklistScore: sc.checklist_score ?? c.checklist_score ?? undefined,
           situationsScore: sc.situations_score ?? c.situations_score ?? undefined,
           interviewScore: sc.interview_score ?? c.interview_score ?? overallScore,
-          assessmentSummary: sc.assessment_summary || c.notes || undefined,
+          assessmentSummary:
+            (Number(sc.resume_score ?? c.resume_score ?? 0) > 0 || Number(overallScore ?? 0) > 0) &&
+            isStaleResumeErrorText(sc.assessment_summary)
+              ? c.notes || undefined
+              : sc.assessment_summary || c.notes || undefined,
         },
       };
     });

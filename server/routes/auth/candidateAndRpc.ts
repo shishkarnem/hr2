@@ -20,6 +20,8 @@ import {
 import { handleEmployerReferralAndLimitsRpc } from "../../authHelpers/employerLimitsRpc";
 import { handleProjectAndCompanyRpc } from "../../authHelpers/projectLimitsRpc";
 import { handleAdminPaginationRpc } from "../../authHelpers/adminPaginationRpc";
+import { extractRequestOriginUrl, buildEmployerCrmUrl } from "../../services/telegram";
+import { rememberCandidateOriginDomain } from "../../services/telegramRich/core/landingLinks";
 
 export const candidateAndRpcRouter = Router();
 
@@ -71,6 +73,11 @@ candidateAndRpcRouter.post(["/candidate/signup", "/auth/candidate/signup"], asyn
       [candId, nextPubId, targetProjectId, targetCompanyId, candidateFullName, emailNorm, candidatePhone, passwordHash, targetRoleName, "terms", "screening", "registration", 0, "email", "email", nowIso, nowIso, nowIso]
     );
 
+    const originDomain = extractRequestOriginUrl(req);
+    if (originDomain) {
+      await rememberCandidateOriginDomain(db, candId, originDomain);
+    }
+
     const token = `cand_token_${genId("session")}`;
     candidateSessions[token] = {
       id: candId,
@@ -85,32 +92,68 @@ candidateAndRpcRouter.post(["/candidate/signup", "/auth/candidate/signup"], asyn
       created_at: nowIso,
     };
 
-    // Notify all vacancy responsibles across Bell, Web Push, and Telegram (per-responsible prefs + per-vacancy dedup)
+    // Notify all vacancy responsibles across Bell, Web Push, and Telegram Rich (no avatar on registration)
     try {
+      const {
+        loadCandidateRichSnapshot,
+        buildNewCandidateRichPayload,
+        buildNewCandidateBellMeta,
+        sendVacancyTelegramRichNotification,
+      } = await import("../../services/telegramRich");
+
+      const snap = await loadCandidateRichSnapshot(db, {
+        candidateOrId: {
+          id: candId,
+          public_id: nextPubId,
+          full_name: candidateFullName,
+          email: emailNorm,
+          phone: candidatePhone,
+          project_id: targetProjectId,
+          company_id: targetCompanyId,
+          role_name: targetRoleName,
+        },
+        projectId: targetProjectId,
+        projRow: projectRow,
+        includeAvatar: false,
+        includeResumeMedia: false,
+        includeAudioMedia: false,
+        originDomain,
+      });
+
       const { dispatchVacancyBellAndPushToResponsibles } = await import(
         "../../services/notifications/vacancyResponsiblesResolver"
       );
+      const bellMeta = buildNewCandidateBellMeta(
+        snap,
+        buildEmployerCrmUrl(null, nextPubId, snap.originDomain),
+        "Регистрация через Email"
+      );
+
       const { primaryLink } = await dispatchVacancyBellAndPushToResponsibles(db, {
         projectId: targetProjectId,
         projRow: projectRow,
         fallbackEmpId: companyRow?.owner_employer_id || companyRow?.employer_id || null,
         eventKey: "new_candidate",
         kind: "new_candidate",
-        title: `Новый отклик: ${candidateFullName}`,
-        body: `Вакансия «${targetRoleName}». Кандидат зарегистрировался через Email.`,
-        linkBuilder: (pub) => `/emp${pub}/crm?candidate=${encodeURIComponent(String(nextPubId))}`,
-        meta: { candidate_id: String(nextPubId), project_id: targetProjectId },
+        title: `Новый отклик: ${snap.fullName}`,
+        body: `Компания «${snap.links.companyName}», вакансия «${snap.links.vacancyName}». Кандидат зарегистрировался через Email.`,
+        linkBuilder: (pub) => buildEmployerCrmUrl(pub, nextPubId, snap.originDomain),
+        meta: bellMeta,
       });
+
       if (targetProjectId) {
-        const { sendVacancyTelegramNotification } = await import("../../services/telegram");
-        await sendVacancyTelegramNotification(
+        await sendVacancyTelegramRichNotification(
           db,
           String(targetProjectId),
-          `🔔 <b>Новый кандидат!</b>\n👤 ${candidateFullName}\n💼 Вакансия: ${targetRoleName}\n📧 ${emailNorm}`,
+          (primaryEmpPub) => {
+            const crmUrl = primaryEmpPub
+              ? buildEmployerCrmUrl(primaryEmpPub, nextPubId, snap.originDomain)
+              : primaryLink;
+            return buildNewCandidateRichPayload(snap, crmUrl, "Регистрация через Email");
+          },
           {
             eventKey: "new_candidate",
             dedupKey: `new_cand_${nextPubId}`,
-            button: { text: "👤 Открыть кандидата в CRM", url: primaryLink },
           }
         );
       }

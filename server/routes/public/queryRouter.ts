@@ -5,6 +5,7 @@ import {
   syncTrainingTestsPaymentsAndCabinetStatus,
 } from "../../db";
 import { queryAllPg } from "../../db/protalkDb";
+import { parseAntiAiFlag } from "../../aiHelpers/common";
 
 export const queryRouter = Router();
 
@@ -31,6 +32,9 @@ const JSON_COLUMNS_BY_TABLE: Record<string, string[]> = {
     "situations_feedback",
     "candidate_situations_feedback",
     "candidate_overall_feedback",
+    "employer_overall_feedback",
+    "training_employer_feedback",
+    "training_candidate_feedback",
   ],
   candidate_checklist_answers_v2: ["selected_options", "breakdown"],
   candidate_answers: ["answer_json"],
@@ -122,6 +126,13 @@ function parseRowJsonFields(table: string, row: any) {
     out.questions_json = normalized;
   }
 
+  if (table === "interview_blocks" || table === "training_stage_tests" || table === "training_blocks") {
+    const parsedAnti = parseAntiAiFlag(out.anti_ai_enabled);
+    if (parsedAnti !== undefined) {
+      out.anti_ai_enabled = parsedAnti;
+    }
+  }
+
   return out;
 }
 
@@ -134,6 +145,10 @@ function serializePgValue(v: any, pgType: string): any {
   if (v === undefined || v === null) return null;
   if (isBool) return v === true || v === 1 || v === "1" || v === "true";
   if (isNum) {
+    if (typeof v === "boolean") return v ? 1 : 0;
+    const s = String(v).trim().toLowerCase();
+    if (s === "true") return 1;
+    if (s === "false") return 0;
     if (v === "" || isNaN(Number(v))) return null;
     return Number(v);
   }
@@ -198,10 +213,12 @@ queryRouter.post("/query", async (req: Request, res: Response) => {
             );
             params.push(String(val), String(val));
           } else if (f.col === "candidate_id" && (table === "candidate_scores" || table === "training_attempts")) {
+            const rawCid = String(val).trim();
+            const cleanCid = rawCid.replace(/^(candidate|cand)-?/i, "").trim();
             clauses.push(
-              `(CAST(${col} AS TEXT) = CAST(? AS TEXT) OR CAST(${col} AS TEXT) IN (SELECT CAST(id AS TEXT) FROM candidates WHERE CAST(public_id AS TEXT) = ? OR CAST(id AS TEXT) = ?))`
+              `(CAST(${col} AS TEXT) = CAST(? AS TEXT) OR CAST(${col} AS TEXT) IN (SELECT CAST(id AS TEXT) FROM candidates WHERE CAST(public_id AS TEXT) = ? OR CAST(id AS TEXT) = ? OR CAST(public_id AS TEXT) = ? OR CAST(id AS TEXT) = ?))`
             );
-            params.push(String(val), String(val), String(val));
+            params.push(rawCid, rawCid, rawCid, cleanCid, cleanCid);
           } else if (
             f.col === "project_id" &&
             (table === "interview_blocks" ||

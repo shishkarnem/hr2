@@ -50,7 +50,14 @@ describe("PWA static assets & embedded icon fallbacks", () => {
       "/icons/pwa/pwa-maskable-512x512.png",
       "/icons/pwa/badge-72x72.png",
       "/icons/apple/apple-touch-icon.png",
+      "/icons/apple/apple-touch-icon-120x120.png",
+      "/icons/apple/apple-touch-icon-152x152.png",
+      "/icons/apple/apple-touch-icon-167x167.png",
+      "/icons/seo/favicon-120x120.png",
       "/icons/seo/favicon-192x192.png",
+      "/icons/seo/mstile-150x150.png",
+      "/icons/favicon/favicon-48x48.png",
+      "/icons/favicon/favicon-96x96.png",
       "/icons/favicon/favicon-32x32.png",
       "/icons/favicon/favicon-16x16.png",
     ];
@@ -60,15 +67,35 @@ describe("PWA static assets & embedded icon fallbacks", () => {
       expect(asset.contentType).toBe("image/png");
       expect(asset.buffer.subarray(0, 4).toString("hex")).toBe("89504e47");
     }
+    expect(PWA_ICON_FALLBACKS["/icons/seo/browserconfig.xml"]?.contentType).toContain("xml");
+    expect(PWA_ICON_FALLBACKS["/icons/seo/yandex-tableau.json"]?.contentType).toContain("json");
+    const svgAsset = PWA_ICON_FALLBACKS["/icons/favicon/icon.svg"];
+    expect(svgAsset?.contentType).toBe("image/svg+xml");
+    const svgText = svgAsset.buffer.toString("utf8");
+    expect(svgText).not.toContain("rrBg");
+    expect(svgText).not.toContain("M124 352");
+    expect(svgText).toContain("data:image/png;base64,");
   });
 
-  it("serves /icons/pwa/pwa-192x192.png and sibling PWA assets with 200 even when disk paths are missing", async () => {
+  it("serves /icons/pwa/pwa-192x192.png and sibling PWA/Apple/SEO assets with 200 even when disk paths are missing", async () => {
     const res192 = await fetch(`${baseUrl}/icons/pwa/pwa-192x192.png`);
     expect(res192.status).toBe(200);
     expect(res192.headers.get("content-type")).toBe("image/png");
     const buf = Buffer.from(await res192.arrayBuffer());
     expect(buf.subarray(0, 4).toString("hex")).toBe("89504e47");
     expect(buf.length).toBe(PWA_ICON_FALLBACKS["/icons/pwa/pwa-192x192.png"].buffer.length);
+
+    for (const p of [
+      "/icons/seo/favicon-120x120.png",
+      "/icons/apple/apple-touch-icon-152x152.png",
+      "/icons/apple/apple-touch-icon-167x167.png",
+    ]) {
+      const r = await fetch(`${baseUrl}${p}`);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toBe("image/png");
+      const b = Buffer.from(await r.arrayBuffer());
+      expect(b.subarray(0, 4).toString("hex")).toBe("89504e47");
+    }
 
     const resManifest = await fetch(`${baseUrl}/manifest.webmanifest`);
     expect(resManifest.status).toBe(200);
@@ -106,5 +133,26 @@ describe("PWA static assets & embedded icon fallbacks", () => {
 
     setStaticAssetHeaders(fakeRes, "/app/dist/assets/module.wasm");
     expect(headers["content-type"]).toBe("application/wasm");
+  });
+
+  it("does not invoke clients.claim() in SW fallbacks or public/push-sw.js and disables modulePreload in vite.config.ts", async () => {
+    const fs = await import("fs");
+    const path = await import("path");
+    const resSw = await fetch(`${baseUrl}/sw.js`);
+    const swText = await resSw.text();
+    expect(swText).not.toContain("clients.claim");
+
+    const resPushSw = await fetch(`${baseUrl}/push-sw.js`);
+    const pushSwText = await resPushSw.text();
+    expect(pushSwText).not.toContain("clients.claim");
+
+    const publicPushSw = fs.readFileSync(path.join(process.cwd(), "public", "push-sw.js"), "utf8");
+    expect(publicPushSw).not.toContain("clients.claim");
+
+    const viteCfg = fs.readFileSync(path.join(process.cwd(), "vite.config.ts"), "utf8");
+    expect(viteCfg).toContain("modulePreload: false");
+    expect(viteCfg).toContain("clientsClaim: false");
+    expect(viteCfg).toContain('"**/version.json"');
+    expect(viteCfg).toContain('"assets/**"');
   });
 });

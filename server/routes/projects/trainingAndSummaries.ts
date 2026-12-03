@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import { get20QuestionsForCategory } from "../../common";
 import { getProTalkDB } from "../../db";
+import { parseAntiAiFlag } from "../../aiHelpers/common";
 
 const STAGE_ALIASES_MAP: Record<string, string[]> = {
   professional: ["professional", "stage1", "1"],
@@ -79,6 +80,12 @@ function normalizeStageKey(s: string): string {
   if (l === "stage2" || l === "2" || l.startsWith("prod")) return "product";
   if (l === "stage3" || l === "3" || l.startsWith("sys")) return "system";
   return l;
+}
+
+function normalizeTrainingAntiAiRow<T extends Record<string, any> | null>(row: T): T {
+  if (!row || typeof row !== "object") return row;
+  const parsed = parseAntiAiFlag((row as any).anti_ai_enabled);
+  return { ...row, anti_ai_enabled: parsed ?? false };
 }
 
 export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) {
@@ -165,7 +172,7 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
         }
       }
 
-      return res.json(rows);
+      return res.json(rows.map((r: any) => normalizeTrainingAntiAiRow(r)));
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
     }
@@ -185,6 +192,7 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
         subpages_json,
         pass_score,
         order_index,
+        anti_ai_enabled,
       } = req.body;
 
       let pId = project_id;
@@ -199,7 +207,7 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
 
       const blockId = id || "tb-" + Math.random().toString(36).substring(2, 9);
       const existing = await db.get(
-        "SELECT id FROM training_blocks WHERE id = ? OR ((project_id = ? OR project_id = ?) AND stage = ?) LIMIT 1",
+        "SELECT id, anti_ai_enabled FROM training_blocks WHERE id = ? OR ((project_id = ? OR project_id = ?) AND stage = ?) LIMIT 1",
         [blockId, pId, String(proj?.public_id || pId || ""), stage]
       );
       const finalId = existing ? existing.id : blockId;
@@ -213,12 +221,14 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
       const textContent = materials_md || content || "";
       const effPassScore = Number(pass_score ?? 70) || 70;
       const effBlockKey = block_key || stage || null;
+      const incomingAnti = parseAntiAiFlag(anti_ai_enabled);
+      const effAntiAi = incomingAnti !== undefined ? (incomingAnti ? 1 : 0) : (parseAntiAiFlag(existing?.anti_ai_enabled) ? 1 : 0);
 
       if (existing) {
         await db.run(
           `UPDATE training_blocks
            SET project_id = ?, stage = ?, title = ?, block_key = COALESCE(?, block_key),
-               materials_md = ?, content = ?, subpages_json = ?, pass_score = ?, order_index = ?, updated_at = ?
+               materials_md = ?, content = ?, subpages_json = ?, pass_score = ?, order_index = ?, anti_ai_enabled = ?, updated_at = ?
            WHERE id = ?`,
           [
             pId || null,
@@ -230,6 +240,7 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
             finalSubpagesJson,
             effPassScore,
             Number(order_index) || 0,
+            effAntiAi,
             now,
             finalId,
           ]
@@ -237,8 +248,8 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
       } else {
         await db.run(
           `INSERT INTO training_blocks (
-            id, project_id, stage, title, block_key, materials_md, content, subpages_json, pass_score, order_index, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, project_id, stage, title, block_key, materials_md, content, subpages_json, pass_score, order_index, anti_ai_enabled, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (project_id, stage) DO UPDATE SET
             title = EXCLUDED.title,
             block_key = COALESCE(EXCLUDED.block_key, training_blocks.block_key),
@@ -247,6 +258,7 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
             subpages_json = EXCLUDED.subpages_json,
             pass_score = EXCLUDED.pass_score,
             order_index = EXCLUDED.order_index,
+            anti_ai_enabled = EXCLUDED.anti_ai_enabled,
             updated_at = EXCLUDED.updated_at`,
           [
             finalId,
@@ -259,10 +271,20 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
             finalSubpagesJson,
             effPassScore,
             Number(order_index) || 0,
+            effAntiAi,
             now,
             now,
           ]
         );
+      }
+
+      if (incomingAnti !== undefined && pId && stage) {
+        await db
+          .run(
+            `UPDATE training_stage_tests SET anti_ai_enabled = ?, updated_at = ? WHERE project_id = ? AND stage = ?`,
+            [effAntiAi, now, pId, stage]
+          )
+          .catch(() => {});
       }
 
       if (proj && stage) {
@@ -286,7 +308,7 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
       const saved =
         (await db.get("SELECT * FROM training_blocks WHERE id = ? LIMIT 1", [finalId])) ||
         (await db.get("SELECT * FROM training_blocks WHERE project_id = ? AND stage = ? LIMIT 1", [pId, stage]));
-      return res.json(saved);
+      return res.json(normalizeTrainingAntiAiRow(saved));
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
     }
@@ -324,6 +346,17 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
         const rawQs = test.questions || test.questions_json || [];
         test.questions = normalizeTestQuestions(rawQs);
         test.questions_json = JSON.stringify(test.questions);
+        let antiFlag = parseAntiAiFlag(test.anti_ai_enabled);
+        if (antiFlag === undefined) {
+          const blkRow = await db
+            .get(
+              `SELECT anti_ai_enabled FROM training_blocks WHERE (project_id = ? OR project_id = ?) AND stage IN (${placeholders}) ORDER BY updated_at DESC LIMIT 1`,
+              [canonicalPid, publicPid, ...stageAliases]
+            )
+            .catch(() => null);
+          antiFlag = parseAntiAiFlag(blkRow?.anti_ai_enabled);
+        }
+        test.anti_ai_enabled = antiFlag ?? false;
       }
 
       return res.json(test || null);
@@ -335,7 +368,7 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
   projectsRouter.post("/training-tests", async (req: Request, res: Response) => {
     try {
       const db = await getProTalkDB();
-      const { id, project_id, stage, questions, pass_score, total_score, shuffle_questions } = req.body;
+      const { id, project_id, stage, questions, pass_score, total_score, shuffle_questions, anti_ai_enabled } = req.body;
       if (!project_id || !stage) return res.status(400).json({ error: "missing_fields" });
 
       const pStr = String(project_id);
@@ -350,7 +383,7 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
       const stagePlaceholders = stageAliases.map(() => "?").join(", ");
 
       const existing = await db.get(
-        `SELECT id FROM training_stage_tests WHERE (id = ? OR (project_id = ? AND stage IN (${stagePlaceholders}))) ORDER BY updated_at DESC LIMIT 1`,
+        `SELECT id, anti_ai_enabled FROM training_stage_tests WHERE (id = ? OR (project_id = ? AND stage IN (${stagePlaceholders}))) ORDER BY updated_at DESC LIMIT 1`,
         [id || "", canonicalPid, ...stageAliases]
       );
 
@@ -362,16 +395,18 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
       const total =
         Number(total_score) || normalizedQs.reduce((s: number, q: any) => s + (q.points || 5), 0) || 100;
       const shuffle = shuffle_questions !== false ? 1 : 0;
+      const incomingAnti = parseAntiAiFlag(anti_ai_enabled);
+      const effAntiAi = incomingAnti !== undefined ? (incomingAnti ? 1 : 0) : (parseAntiAiFlag(existing?.anti_ai_enabled) ? 1 : 0);
 
       if (existing) {
         await db.run(
-          `UPDATE training_stage_tests SET project_id = ?, stage = ?, questions = ?, questions_json = ?, pass_score = ?, passing_score = ?, total_score = ?, shuffle_questions = ?, status = 'completed', updated_at = ? WHERE id = ?`,
-          [canonicalPid, stage, questionsJson, questionsJson, pass, pass, total, shuffle, now, finalId]
+          `UPDATE training_stage_tests SET project_id = ?, stage = ?, questions = ?, questions_json = ?, pass_score = ?, passing_score = ?, total_score = ?, shuffle_questions = ?, anti_ai_enabled = ?, status = 'completed', updated_at = ? WHERE id = ?`,
+          [canonicalPid, stage, questionsJson, questionsJson, pass, pass, total, shuffle, effAntiAi, now, finalId]
         );
       } else {
         await db.run(
-          `INSERT INTO training_stage_tests (id, project_id, stage, questions, questions_json, pass_score, passing_score, total_score, shuffle_questions, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)
+          `INSERT INTO training_stage_tests (id, project_id, stage, questions, questions_json, pass_score, passing_score, total_score, shuffle_questions, anti_ai_enabled, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)
            ON CONFLICT (project_id, stage) DO UPDATE SET
              questions = EXCLUDED.questions,
              questions_json = EXCLUDED.questions_json,
@@ -379,10 +414,20 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
              passing_score = EXCLUDED.passing_score,
              total_score = EXCLUDED.total_score,
              shuffle_questions = EXCLUDED.shuffle_questions,
+             anti_ai_enabled = EXCLUDED.anti_ai_enabled,
              status = EXCLUDED.status,
              updated_at = EXCLUDED.updated_at`,
-          [finalId, canonicalPid, stage, questionsJson, questionsJson, pass, pass, total, shuffle, now, now]
+          [finalId, canonicalPid, stage, questionsJson, questionsJson, pass, pass, total, shuffle, effAntiAi, now, now]
         );
+      }
+
+      if (incomingAnti !== undefined) {
+        await db
+          .run(
+            `UPDATE training_blocks SET anti_ai_enabled = ?, updated_at = ? WHERE project_id = ? AND stage IN (${stagePlaceholders})`,
+            [effAntiAi, now, canonicalPid, ...stageAliases]
+          )
+          .catch(() => {});
       }
 
       const saved =
@@ -393,6 +438,7 @@ export function registerProjectTrainingAndSummaryRoutes(projectsRouter: Router) 
         ]));
       if (saved) {
         saved.questions = normalizeTestQuestions(saved.questions || saved.questions_json);
+        saved.anti_ai_enabled = parseAntiAiFlag(saved.anti_ai_enabled) ?? Boolean(effAntiAi);
       }
       return res.json(saved);
     } catch (err: any) {

@@ -21,6 +21,7 @@ import {
 import { scoreTone as toneFor, type Tone } from "@/lib/scoreTone";
 import { buildStageQuestionMap, type StageQuestionMap } from "@/lib/trainingStageMerge";
 import { CandidateFieldsEditorBlock } from "@/components/CandidateFieldsEditorBlock";
+import CandidateCrmContractsTab from "@/components/contracts/candidate/CandidateCrmContractsTab";
 import { useLandingTheme } from "./LandingStyleEditor";
 
 const hexToRgbaLocal = (hex: string, op: number = 100) => {
@@ -216,16 +217,62 @@ function CandidateDetailsModalInner({
   const [activeTab, setActiveTab] = useState<string>("general");
   const [mobileTabMenuOpen, setMobileTabMenuOpen] = useState(false);
 
+  const parseMaybeJson = React.useCallback((val: any) => {
+    if (!val) return null;
+    if (typeof val === "object") return val;
+    if (typeof val === "string") {
+      try {
+        const parsed = JSON.parse(val);
+        if (parsed && typeof parsed === "object") return parsed;
+      } catch {}
+    }
+    return null;
+  }, []);
+
+  const candidateUuidRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    candidateUuidRef.current = (data?.candidate as any)?.id ? String((data?.candidate as any).id) : null;
+  }, [data?.candidate]);
+
   const loadTrainingSummary = React.useCallback(async () => {
     if (!candidateId) return;
+    let targetCandidateId = candidateUuidRef.current || candidateId;
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      String(targetCandidateId)
+    );
+    if (!isUuid) {
+      const cleanId = String(targetCandidateId).replace(/^candidate/i, "").replace(/^cand/i, "").trim();
+      const { data: candRow } = await dbClient
+        .from("candidates")
+        .select("id")
+        .or(`id.eq.${targetCandidateId},public_id.eq.${cleanId}`)
+        .limit(1)
+        .maybeSingle();
+      if ((candRow as any)?.id) {
+        targetCandidateId = String((candRow as any).id);
+        candidateUuidRef.current = targetCandidateId;
+      }
+    }
     const { data: row } = await dbClient
       .from("candidate_scores")
       .select("training_employer_feedback,training_candidate_feedback,training_summary_score,training_summary_generated_at,training_summary_source_hash")
-      .eq("candidate_id", candidateId).maybeSingle();
-    setTrainingSummary(row || null);
-  }, [candidateId]);
+      .or(`candidate_id.eq.${targetCandidateId},candidate_id.eq.${candidateId}`)
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!row) return;
+    setTrainingSummary({
+      ...row,
+      training_employer_feedback: parseMaybeJson((row as any).training_employer_feedback) || (row as any).training_employer_feedback || null,
+      training_candidate_feedback: parseMaybeJson((row as any).training_candidate_feedback) || (row as any).training_candidate_feedback || null,
+    });
+  }, [candidateId, parseMaybeJson]);
 
-  useEffect(() => { loadTrainingSummary(); }, [loadTrainingSummary]);
+  useEffect(() => {
+    candidateUuidRef.current = null;
+    setTrainingSummary(null);
+    loadTrainingSummary();
+  }, [candidateId, loadTrainingSummary]);
 
   // Fetch training_stage_tests for this project so per-question feedback can
   // be merged with real question text by stable `question_id`. Without this
@@ -292,6 +339,34 @@ function CandidateDetailsModalInner({
     if (typeof val === "object") return val;
     try { return JSON.parse(val); } catch { return val; }
   };
+
+  const effectiveTrainingSummary = React.useMemo(() => {
+    const rpcSum = data?.training_summary || null;
+    const rpcScores = data?.scores || null;
+    const fb =
+      parseMaybeJson(trainingSummary?.training_employer_feedback) ||
+      parseMaybeJson(rpcSum?.training_employer_feedback) ||
+      parseMaybeJson(rpcScores?.training_employer_feedback) ||
+      null;
+    const genAt =
+      trainingSummary?.training_summary_generated_at ||
+      rpcSum?.training_summary_generated_at ||
+      rpcScores?.training_summary_generated_at ||
+      null;
+    const sumScore =
+      trainingSummary?.training_summary_score ??
+      rpcSum?.training_summary_score ??
+      rpcScores?.training_summary_score ??
+      null;
+    if (!fb && !genAt && sumScore == null) return null;
+    return {
+      ...(rpcSum || {}),
+      ...(trainingSummary || {}),
+      training_employer_feedback: fb,
+      training_summary_generated_at: genAt,
+      training_summary_score: sumScore,
+    };
+  }, [trainingSummary, data?.training_summary, data?.scores, parseMaybeJson]);
 
   const checklistFeedbackParsed = tryJson(s.checklist_feedback);
   const situationsFeedbackParsed = tryJson(s.situations_feedback);
@@ -565,6 +640,7 @@ function CandidateDetailsModalInner({
                     {activeTab === "situations" && "💬"}
                     {activeTab === "overall" && "🏆"}
                     {activeTab === "training" && "🎓"}
+                    {activeTab === "contracts" && "📜"}
                   </span>
                   <span>
                     {activeTab === "general" && "Общая"}
@@ -573,6 +649,7 @@ function CandidateDetailsModalInner({
                     {activeTab === "situations" && "Ситуации"}
                     {activeTab === "overall" && "Общая оценка"}
                     {activeTab === "training" && "Обучение"}
+                    {activeTab === "contracts" && "Договоры"}
                   </span>
                 </span>
                 <ChevronDown className={`w-4 h-4 text-[#d4af37] transition-transform ${mobileTabMenuOpen ? "rotate-180" : ""}`} />
@@ -592,6 +669,7 @@ function CandidateDetailsModalInner({
                     { value: "situations", label: "Ситуации", icon: "💬" },
                     { value: "overall", label: "Общая оценка", icon: "🏆" },
                     { value: "training", label: "Обучение", icon: "🎓" },
+                    { value: "contracts", label: "Договоры", icon: "📜" },
                   ].map((t) => {
                     const isActive = t.value === activeTab;
                     return (
@@ -636,6 +714,9 @@ function CandidateDetailsModalInner({
                 </TabsTrigger>
                 <TabsTrigger value="training" className="flex-1 min-w-[120px] text-center data-[state=active]:border-[#d4af37] data-[state=active]:text-[#fceabb] data-[state=active]:shadow-[0_0_15px_rgba(212,175,55,0.25)] border border-transparent text-white/80 font-bold text-[14px] px-3.5 py-2.5 rounded-xl transition-all">
                   🎓 Обучение
+                </TabsTrigger>
+                <TabsTrigger value="contracts" className="flex-1 min-w-[120px] text-center data-[state=active]:border-[#d4af37] data-[state=active]:text-[#fceabb] data-[state=active]:shadow-[0_0_15px_rgba(212,175,55,0.25)] border border-transparent text-white/80 font-bold text-[14px] px-3.5 py-2.5 rounded-xl transition-all">
+                  📜 Договоры
                 </TabsTrigger>
               </TabsList>
 
@@ -743,6 +824,7 @@ function CandidateDetailsModalInner({
                   situationsScore={(s as any).situations_score}
                   situationsFeedback={(s as any).situations_feedback}
                   overallScore={s.overall_score}
+                  employerOverallFeedback={(s as any).employer_overall_feedback}
                 />
               </TabsContent>
 
@@ -756,13 +838,21 @@ function CandidateDetailsModalInner({
                   trainingProgress={trainingProgress}
                   stageQuestionMap={stageQuestionMap}
                   stagePassScoreMap={stagePassScoreMap}
-                  trainingSummary={trainingSummary}
+                  trainingSummary={effectiveTrainingSummary}
                   activeTheme={activeTheme}
+                  onSummaryGenerated={(summaryData) => setTrainingSummary(summaryData)}
                   onReloadSummary={loadTrainingSummary}
                   onRefreshCandidate={async () => {
                     const { data: fresh } = await dbClient.rpc("candidate_full_details" as any, { _candidate: candidateId });
                     if (fresh) setData(fresh);
                   }}
+                />
+              </TabsContent>
+
+              <TabsContent value="contracts" className="space-y-4 mt-0">
+                <CandidateCrmContractsTab
+                  candidateId={String(c.id || candidateId)}
+                  companyId={co.id ? String(co.id) : pr.company_id ? String(pr.company_id) : null}
                 />
               </TabsContent>
             </Tabs>

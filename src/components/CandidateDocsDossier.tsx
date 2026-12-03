@@ -34,7 +34,8 @@ export const CandidateDocsDossier: React.FC<{ candidateId: string }> = ({ candid
     try {
       const newItems: DocItem[] = [];
       for (const file of Array.from(files)) {
-        const url = await getUploadService().uploadFromFile(file);
+        const up = await getUploadService().uploadFileResult(file);
+        const url = up.original_url || up.url || "";
         newItems.push({
           name: file.name,
           path: url,

@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import AdminPanel from "../AdminPanel";
-import { classifyClient } from "@/components/admin/panel/adminConfig";
+import { canUserAccessAdminPanel, classifyClient } from "@/components/admin/panel/adminConfig";
 
 vi.mock("@/components/RRImage", () => ({
   default: ({ alt }: { alt?: string }) => <img alt={alt || "logo"} />,
@@ -224,5 +224,19 @@ describe("AdminPanel strict auth, DB role gate, and RBAC visibility", () => {
     expect(
       classifyClient({ companies_count: 1, projects_count: 2, candidates_count: 4, has_topup: true }).key
     ).toBe("paying");
+  });
+
+  it("shows Админ-панель button only to admin and super_admin users regardless of employer id, and hides from regular employers", () => {
+    expect(canUserAccessAdminPanel({ publicId: "100999", role: "admin" })).toBe(true);
+    expect(canUserAccessAdminPanel({ publicId: "100999", role: "Админ" })).toBe(true);
+    expect(canUserAccessAdminPanel({ publicId: "100998", role: "super_admin" })).toBe(true);
+    expect(canUserAccessAdminPanel({ publicId: "100007", role: "super_admin" })).toBe(true);
+    expect(canUserAccessAdminPanel({ publicId: "100888", role: "Супер-админ" })).toBe(true);
+    expect(canUserAccessAdminPanel({ publicId: "100888", role: "employer", is_admin: true })).toBe(true);
+
+    expect(canUserAccessAdminPanel({ publicId: "100755", role: "employer", is_admin: false })).toBe(false);
+    expect(canUserAccessAdminPanel({ publicId: "100755", role: "moderator" })).toBe(false);
+    expect(canUserAccessAdminPanel({ publicId: "200100", role: "candidate" })).toBe(false);
+    expect(canUserAccessAdminPanel(null)).toBe(false);
   });
 });

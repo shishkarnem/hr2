@@ -5,7 +5,9 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, fireEvent, within } from "@testing-library/react";
 import EmployerOverallReport from "../EmployerOverallReport";
+import EmployerOverallSummary from "../EmployerOverallSummary";
 import CandidateOverallReport from "../CandidateOverallReport";
+import { resolveBellCrmHref } from "../../notifications/bell/types";
 
 const fullEmployer = {
   fit_score: 78, confidence: 80, data_completeness: 90,
@@ -362,5 +364,72 @@ describe("CandidateOverallReport", () => {
   it("renders nothing when summary is empty", () => {
     const { container } = render(<CandidateOverallReport feedback={{ summary: "" }} />);
     expect(container.textContent).toBe("");
+  });
+
+  it("also strips green_flags defensively so candidates never see employer flags", () => {
+    const { container } = render(
+      <CandidateOverallReport
+        feedback={{
+          summary: "Итог готов.",
+          green_flags: [{ title: "Секретный зелёный флаг" }],
+          red_flags: [{ title: "Секретный красный флаг" }],
+        }}
+      />
+    );
+    expect(container.textContent).not.toContain("Секретный зелёный флаг");
+    expect(container.textContent).not.toContain("Секретный красный флаг");
+  });
+});
+
+describe("EmployerOverallSummary & Bell CRM links", () => {
+  it("renders green_flags and red_flags from employerOverallFeedback and never dumps raw checklist questions into Green flags", () => {
+    const { getByTestId } = render(
+      <EmployerOverallSummary
+        resumeScore={82}
+        resumeFeedback={{ summary: "Сильное резюме", strengths: ["Управление командой"] }}
+        checklistScore={90}
+        checklistFeedback={{
+          summary: "Анкета пройдена",
+          items: [
+            { question: "Как называется доля сделок, перешедших на следующий этап?", score: 10, max: 10 },
+          ],
+        }}
+        situationsScore={78}
+        situationsFeedback={{ summary: "Хорошие ответы в ролевых ситуациях" }}
+        overallScore={83}
+        employerOverallFeedback={{
+          green_flags: [{ title: "Подтверждённый рост выручки на 40%", source: "resume" }],
+          red_flags: [{ title: "Уход от ответственности при разборе провала плана", evidence: "Кейс №2", source: "situations" }],
+          risks: [{ title: "Опыт только в узком сегменте", severity: "medium", source: "resume" }],
+        }}
+      />
+    );
+
+    const greenBox = getByTestId("overall-green-flags");
+    const redBox = getByTestId("overall-red-flags");
+    expect(greenBox.textContent).toContain("Подтверждённый рост выручки на 40%");
+    expect(greenBox.textContent).not.toContain("Как называется доля сделок");
+    expect(redBox.textContent).toContain("Уход от ответственности при разборе провала плана");
+    expect(redBox.textContent).toContain("Кейс №2");
+  });
+
+  it("repairs /emp/crm link to domain-aware /emp<pub>/crm?candidate=<id> in Bell detail helper", () => {
+    const href = resolveBellCrmHref(
+      {
+        id: "n1",
+        kind: "interview_success",
+        title: "Интервью пройдено",
+        body: "Тест",
+        link: "https://hr-rr.ru/emp/crm?candidate=200909",
+        read_at: null,
+        created_at: new Date().toISOString(),
+        meta: {
+          candidate_id: "200909",
+          crm_url: "https://hr-rr.ru/emp/crm?candidate=200909",
+        },
+      },
+      "10075510586"
+    );
+    expect(href).toBe("https://hr-rr.ru/emp10075510586/crm?candidate=200909");
   });
 });

@@ -319,9 +319,16 @@ export async function handleEmployerReferralAndLimitsRpc(
       wallet = { id: walletId };
     }
 
-    const noteStr = _note || note || "Корректировка лимита администратором";
+    const rawNoteStr = String(_note || note || "").trim();
     const delta = valNum - oldVal;
-    const desc = `Корректировка лимита «${target.label}»: ${oldVal} → ${valNum} (${delta >= 0 ? "+" : ""}${delta})`;
+    const desc = `Корректировка лимита «${target.label}»: ${oldVal} → ${valNum} (${delta >= 0 ? "+" : ""}${delta} шт.)`;
+    const isGenericNote =
+      !rawNoteStr ||
+      rawNoteStr === "Корректировка администратором" ||
+      rawNoteStr === "Корректировка лимита администратором";
+    const noteStr = isGenericNote
+      ? desc
+      : `«${target.label}» (${delta >= 0 ? "+" : ""}${delta} шт.): ${rawNoteStr}`;
     await db.run(
       `INSERT INTO transactions (id, wallet_id, amount_rr, amount_limits, type_limits, type, type_balance, description, note, ref_table, ref_id, created_at)
        VALUES (?, ?, 0, ?, ?, 'limit_adjustment', 'limits', ?, ?, 'employers', ?, NOW())`,
@@ -389,7 +396,12 @@ export async function handleEmployerReferralAndLimitsRpc(
       }
     }
 
-    const noteStr = _note || note || "Пакетная корректировка лимитов администратором";
+    const rawNoteStr = String(_note || note || "").trim();
+    const isGenericNote =
+      !rawNoteStr ||
+      rawNoteStr === "Корректировка администратором" ||
+      rawNoteStr === "Пакетная корректировка лимитов администратором";
+    const noteStr = rawNoteStr || "Пакетная корректировка лимитов администратором";
     for (const [col, info] of Object.entries(fieldsToProcess)) {
       if (!ALLOWED_LIMIT_COLS.has(col)) continue;
       const curVal = Number((emp as any)[col] ?? 0);
@@ -400,11 +412,14 @@ export async function handleEmployerReferralAndLimitsRpc(
         JSON.stringify(limits),
         emp.id,
       ]);
-      const desc = `Корректировка лимита «${target.label}»: ${curVal} → ${info.finalVal} (${info.delta >= 0 ? "+" : ""}${info.delta})`;
+      const desc = `Корректировка лимита «${target.label}»: ${curVal} → ${info.finalVal} (${info.delta >= 0 ? "+" : ""}${info.delta} шт.)`;
+      const txNote = isGenericNote
+        ? desc
+        : `«${target.label}» (${info.delta >= 0 ? "+" : ""}${info.delta} шт.): ${rawNoteStr}`;
       await db.run(
         `INSERT INTO transactions (id, wallet_id, amount_rr, amount_limits, type_limits, type, type_balance, description, note, ref_table, ref_id, created_at)
          VALUES (?, ?, 0, ?, ?, 'limit_adjustment', 'limits', ?, ?, 'employers', ?, NOW())`,
-        [genId("tx"), wallet.id, info.delta, target.col, desc, noteStr, emp.id]
+        [genId("tx"), wallet.id, info.delta, target.col, desc, txNote, emp.id]
       );
       changes.push({ field: target.col, label: target.label, from: curVal, to: info.finalVal, delta: info.delta });
     }

@@ -19,8 +19,29 @@ interface CandidateTrainingTabProps {
   stagePassScoreMap: Record<string, number>;
   trainingSummary: any;
   activeTheme?: any;
+  onSummaryGenerated?: (summaryData: any) => void;
   onReloadSummary: () => Promise<void>;
   onRefreshCandidate: () => Promise<void>;
+}
+
+function normalizeDateString(raw: any): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  // Normalize PG text timestamp "YYYY-MM-DD HH:MM:SS(.sss)+00" -> ISO for Safari/WebKit compatibility
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/.test(s)) {
+    let iso = s.replace(/\s+/, "T");
+    if (/[+-]\d{2}$/.test(iso)) iso = `${iso}:00`;
+    return iso;
+  }
+  return s;
+}
+
+function formatRuDateTime(raw: any): string {
+  const norm = normalizeDateString(raw);
+  if (!norm) return "—";
+  const d = new Date(norm);
+  if (Number.isNaN(d.getTime())) return String(raw || "—");
+  return d.toLocaleString("ru-RU");
 }
 
 const STAGE_DEFS: { key: string; aliases: string[]; title: string; icon: string }[] = [
@@ -40,6 +61,7 @@ export const CandidateTrainingTab: React.FC<CandidateTrainingTabProps> = ({
   stagePassScoreMap,
   trainingSummary,
   activeTheme,
+  onSummaryGenerated,
   onReloadSummary,
   onRefreshCandidate,
 }) => {
@@ -47,6 +69,31 @@ export const CandidateTrainingTab: React.FC<CandidateTrainingTabProps> = ({
   const [trainingSummaryLoading, setTrainingSummaryLoading] = useState(false);
   const [trainingSummaryErr, setTrainingSummaryErr] = useState<string | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<string>("professional");
+  const [optimisticSummary, setOptimisticSummary] = useState<any>(null);
+
+  React.useEffect(() => {
+    setOptimisticSummary(null);
+  }, [candidateId]);
+
+  React.useEffect(() => {
+    if (trainingSummary?.training_employer_feedback || trainingSummary?.training_summary_generated_at) {
+      setOptimisticSummary((prev: any) => {
+        if (!prev) return null;
+        const prevTs = prev?.training_summary_generated_at
+          ? Date.parse(normalizeDateString(prev.training_summary_generated_at)) || 0
+          : 0;
+        const nextTs = trainingSummary?.training_summary_generated_at
+          ? Date.parse(normalizeDateString(trainingSummary.training_summary_generated_at)) || 0
+          : 0;
+        if (trainingSummary?.training_employer_feedback && (!prevTs || nextTs >= prevTs)) {
+          return null;
+        }
+        return prev;
+      });
+    }
+  }, [trainingSummary]);
+
+  const effectiveSummary = optimisticSummary || trainingSummary || null;
 
   const findFor = (key: string) => {
     const def = STAGE_DEFS.find((d) => d.key === key)!;
@@ -77,7 +124,7 @@ export const CandidateTrainingTab: React.FC<CandidateTrainingTabProps> = ({
     return Boolean(interviewDone && trainingDone);
   }, [candidate, scores, stageProgress, trainingAttempts]);
 
-  const hasSavedSummary = Boolean(trainingSummary?.training_employer_feedback);
+  const hasSavedSummary = Boolean(effectiveSummary?.training_employer_feedback);
   const showSummarySection = isAllCompleted || hasSavedSummary;
 
   const recomputeTrainingSummary = async () => {
@@ -98,7 +145,18 @@ export const CandidateTrainingTab: React.FC<CandidateTrainingTabProps> = ({
         ],
         fallback: {
           viewerAllowed: true,
-          onSuccess: async () => {
+          onSuccess: async (fbData) => {
+            const generatedFeedback = fbData?.training_employer_feedback || fbData?.report || null;
+            if (generatedFeedback) {
+              const immediateSummary = {
+                training_employer_feedback: generatedFeedback,
+                training_summary_score: fbData?.training_summary_score ?? fbData?.score ?? null,
+                training_summary_generated_at:
+                  fbData?.training_summary_generated_at || fbData?.generated_at || new Date().toISOString(),
+              };
+              setOptimisticSummary(immediateSummary);
+              onSummaryGenerated?.(immediateSummary);
+            }
             await Promise.all([onReloadSummary(), onRefreshCandidate()]);
           },
         },
@@ -121,6 +179,19 @@ export const CandidateTrainingTab: React.FC<CandidateTrainingTabProps> = ({
           }
           if ((data as any)?.error) {
             throw new Error((data as any)?.message || String((data as any).error));
+          }
+
+          const resObj = data as any;
+          const generatedFeedback = resObj?.training_employer_feedback || resObj?.report || null;
+          if (generatedFeedback) {
+            const immediateSummary = {
+              training_employer_feedback: generatedFeedback,
+              training_summary_score: resObj?.training_summary_score ?? resObj?.score ?? null,
+              training_summary_generated_at:
+                resObj?.training_summary_generated_at || resObj?.generated_at || new Date().toISOString(),
+            };
+            setOptimisticSummary(immediateSummary);
+            onSummaryGenerated?.(immediateSummary);
           }
 
           reportProgress(90, "Загружаем сохранённый отчёт из базы данных");
@@ -194,7 +265,7 @@ export const CandidateTrainingTab: React.FC<CandidateTrainingTabProps> = ({
                 const attPassThreshold = Number(att.pass_score) > 0 ? Number(att.pass_score) : passScore;
                 const isPassed =
                   att.passed === 1 || att.passed === true || (attScore != null && attScore >= attPassThreshold);
-                const dateStr = att.created_at ? new Date(att.created_at).toLocaleString("ru-RU") : "—";
+                const dateStr = att.created_at ? formatRuDateTime(att.created_at) : "—";
                 return (
                   <div
                     key={att.id || idx}
@@ -276,8 +347,8 @@ export const CandidateTrainingTab: React.FC<CandidateTrainingTabProps> = ({
           <TabsContent value="__summary" className="mt-0 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="text-[14px] text-white/75">
-                {trainingSummary?.training_summary_generated_at ? (
-                  <>Сформирован: {new Date(trainingSummary.training_summary_generated_at).toLocaleString("ru-RU")}</>
+                {effectiveSummary?.training_summary_generated_at ? (
+                  <>Сформирован: {formatRuDateTime(effectiveSummary.training_summary_generated_at)}</>
                 ) : (
                   <>Итог обучения и отбора ещё не сформирован.</>
                 )}
@@ -302,7 +373,7 @@ export const CandidateTrainingTab: React.FC<CandidateTrainingTabProps> = ({
               </div>
             )}
 
-            <EmployerTrainingSummaryReport report={trainingSummary?.training_employer_feedback || null} />
+            <EmployerTrainingSummaryReport report={effectiveSummary?.training_employer_feedback || null} />
           </TabsContent>
         )}
       </Tabs>

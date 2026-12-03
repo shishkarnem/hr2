@@ -3,6 +3,7 @@ import { getProTalkDB, ProTalkDbWrapper } from "../../db";
 import { executeProTalkQuery, queryAllPg, queryGetPg } from "../../db/protalkDb";
 import {
   cleanTelegramBaseUrl,
+  collectTelegramTargetsFromConfig,
   getTelegramBotConfig,
   getTelegramTokenFromDB,
   PROXY_PRESETS,
@@ -272,10 +273,7 @@ function parseNotifJson(raw: unknown): any {
 
 function extractEmployerTargets(row: any): ResolvedTargetUser {
   const cfg = parseNotifJson(row.notifications_config);
-  const ids = new Set<string>();
-  for (const x of parseNumericTelegramIds(row.telegram_chat_id)) ids.add(x);
-  for (const x of parseNumericTelegramIds(cfg?.telegram_user_ids)) ids.add(x);
-
+  const telegramChatIds = collectTelegramTargetsFromConfig(cfg, row.telegram_chat_id);
   const pushIds = [row.id, row.public_id, row.user_id].filter(Boolean).map(String);
 
   return {
@@ -284,7 +282,7 @@ function extractEmployerTargets(row: any): ResolvedTargetUser {
     public_id: row.public_id != null ? String(row.public_id) : null,
     name: row.name || row.contact_name || row.company_name || row.email || `Клиент #${row.public_id || row.id}`,
     email: row.email || row.contact_email || "",
-    telegramChatIds: Array.from(ids),
+    telegramChatIds,
     pushOwnerIds: Array.from(new Set(pushIds)),
     bellEnabled: cfg?.channels?.bell !== false,
     pushEnabled: cfg?.channels?.push !== false,
@@ -294,10 +292,7 @@ function extractEmployerTargets(row: any): ResolvedTargetUser {
 
 function extractCandidateTargets(row: any): ResolvedTargetUser {
   const cfg = parseNotifJson(row.notifications_config);
-  const ids = new Set<string>();
-  for (const x of parseNumericTelegramIds(cfg?.telegram_user_ids)) ids.add(x);
-  for (const x of parseNumericTelegramIds(row.social_telegram)) ids.add(x);
-
+  const telegramChatIds = collectTelegramTargetsFromConfig(cfg, row.social_telegram);
   const pushIds = [row.id, row.public_id, row.legacy_public_id].filter(Boolean).map(String);
 
   return {
@@ -306,7 +301,7 @@ function extractCandidateTargets(row: any): ResolvedTargetUser {
     public_id: row.public_id != null ? String(row.public_id) : null,
     name: row.full_name || row.email || `Кандидат #${row.public_id || row.id}`,
     email: row.email || "",
-    telegramChatIds: Array.from(ids),
+    telegramChatIds,
     pushOwnerIds: Array.from(new Set(pushIds)),
     bellEnabled: cfg?.channels?.bell !== false,
     pushEnabled: cfg?.channels?.push !== false,
@@ -473,10 +468,7 @@ export async function listMailingRecipientsPage(
   const total = Number(cntRow?.cnt || 0);
   const items = (rows || []).map((r: any) => {
     const cfg = parseNotifJson(r.notifications_config);
-    const hasTg =
-      parseNumericTelegramIds(r.tg_chat_id).length > 0 ||
-      parseNumericTelegramIds(cfg?.telegram_user_ids).length > 0 ||
-      parseNumericTelegramIds(r.tg_handle).length > 0;
+    const hasTg = collectTelegramTargetsFromConfig(cfg, r.tg_chat_id || r.tg_handle).length > 0;
     return {
       kind: r.kind as "employer" | "candidate",
       id: String(r.id),
@@ -652,40 +644,22 @@ async function sendTelegramPhotoOrMessage(options: {
       }
     : undefined;
 
-  if (imageUrl && /^https?:\/\//i.test(imageUrl) && options.htmlText.length <= 980) {
-    try {
-      const cfg = await getTelegramBotConfig();
-      const token = cfg.botToken || (await getTelegramTokenFromDB());
-      const base = cleanTelegramBaseUrl(cfg.apiBaseUrl || PROXY_PRESETS.dialog_ai);
-      if (token) {
-        const replyMarkup = btn
-          ? {
-              inline_keyboard: [[{ text: btn.text, url: resolveTelegramButtonUrl(btn.url) }]],
-            }
-          : undefined;
-        const payload: any = {
-          chat_id: String(options.chatId),
-          photo: imageUrl,
-          caption: options.htmlText,
-          parse_mode: "HTML",
-        };
-        if (replyMarkup) payload.reply_markup = replyMarkup;
-
-        const res = await fetch(`${base}/bot${token}/sendPhoto`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(12000),
-        });
-        const data: any = await res.json().catch(() => ({}));
-        if (res.ok && data?.ok) {
-          return { ok: true };
-        }
-      }
-    } catch {
-      // Fallback gracefully to text message below
+  try {
+    const { buildAdminMailingRichPayload, sendTelegramRichMessage } = await import("../telegramRich");
+    const db = await getProTalkDB().catch(() => null);
+    const richPayload = await buildAdminMailingRichPayload(db, {
+      title: (options as any).title || "",
+      bodyMd: (options as any).bodyMd || "",
+      imageUrl,
+      buttonText: btn?.text,
+      buttonUrl: btn?.url,
+      fallbackHtml: options.htmlText,
+    });
+    if ((options as any).bodyMd || imageUrl) {
+      const richRes = await sendTelegramRichMessage({ chatId: options.chatId, payload: richPayload });
+      if (richRes.ok) return { ok: true };
     }
-  }
+  } catch {}
 
   const res = await sendTelegramMessage({
     chatId: options.chatId,
@@ -721,13 +695,15 @@ export async function sendTestTelegramMailing(
     chatId: targetChatId,
     htmlText: html,
     imageUrl: input.image_url,
+    title: input.title,
+    bodyMd: input.body_md,
     button: input.button_url
       ? {
           text: input.button_text || "🌐 Открыть платформу",
           url: input.button_url,
         }
       : undefined,
-  });
+  } as any);
 
   return {
     ok: result.ok,
@@ -843,10 +819,12 @@ export async function dispatchMailingCampaign(
         chatId,
         htmlText: htmlMessage,
         imageUrl: input.image_url,
+        title: input.title,
+        bodyMd: input.body_md,
         button: linkVal
           ? { text: input.button_text?.trim() || "🌐 Открыть платформу", url: linkVal }
           : undefined,
-      });
+      } as any);
       if (res.ok) telegramSent++;
       else telegramFailed++;
       await new Promise((r) => setTimeout(r, 35));

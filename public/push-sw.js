@@ -1,14 +1,6 @@
 /* Web Push & Notification Click Service Worker Extension */
 self.addEventListener("activate", function (event) {
-  event.waitUntil(
-    Promise.resolve()
-      .then(function () {
-        if (self.registration && self.registration.active === self && self.clients && self.clients.claim) {
-          return self.clients.claim();
-        }
-      })
-      .catch(function () {})
-  );
+  event.waitUntil(Promise.resolve());
 });
 
 self.addEventListener("push", function (event) {
@@ -19,6 +11,8 @@ self.addEventListener("push", function (event) {
     badge: "/icons/pwa/badge-72x72.png",
     url: "/",
     tag: "rr-notification",
+    image: undefined,
+    actions: undefined,
     data: {},
   };
 
@@ -51,6 +45,12 @@ self.addEventListener("push", function (event) {
       ...(payload.data || {}),
     },
   };
+  if (payload.image) {
+    options.image = payload.image;
+  }
+  if (Array.isArray(payload.actions) && payload.actions.length > 0) {
+    options.actions = payload.actions.slice(0, 2);
+  }
 
   event.waitUntil(
     Promise.all([
@@ -69,8 +69,12 @@ self.addEventListener("push", function (event) {
 
 self.addEventListener("notificationclick", function (event) {
   event.notification.close();
-  const targetUrl =
-    (event.notification && event.notification.data && event.notification.data.url) || "/";
+  const notifData = (event.notification && event.notification.data) || {};
+  const actionUrl =
+    event.action && notifData.actionUrls && notifData.actionUrls[event.action]
+      ? notifData.actionUrls[event.action]
+      : null;
+  const targetUrl = actionUrl || notifData.url || "/";
 
   event.waitUntil(
     self.clients

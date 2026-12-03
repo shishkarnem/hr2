@@ -639,9 +639,10 @@ export async function handleAdminPaginationRpc(
           OR COALESCE(t.note, '') ILIKE ?
           OR COALESCE(t.description, '') ILIKE ?
           OR COALESCE(t.type, '') ILIKE ?
+          OR COALESCE(t.type_limits, '') ILIKE ?
         )`
       );
-      params.push(like, like, like, like, like);
+      params.push(like, like, like, like, like, like);
     }
     const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(" AND ")}` : "";
 

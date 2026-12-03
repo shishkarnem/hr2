@@ -27,7 +27,7 @@ import { getUploadService } from "@/services/FileUploadService";
 import { useAIWait } from "@/components/AIWaitProvider";
 import { aiRestart } from "@/lib/aiClient";
 import { getDemoUserId, resetDemoUserId } from "@/lib/demoSession";
-import { resolveActiveEmployerId } from "@/lib/actorSession";
+import { resolveActiveEmployerId, resolveBlockAntiAiFlag } from "@/lib/actorSession";
 import { FN } from "@/config";
 import { CandidateFieldsEditorBlock } from "@/components/CandidateFieldsEditorBlock";
 import { parseVacancyCustomFieldsConfig } from "@/constants/candidateFields";
@@ -264,12 +264,7 @@ export default function EmployerInterviewPreview() {
         }
         map[k] = pl;
         if (k === "resume" || k === "checklist" || k === "situations") {
-          nextAnti[k] = Boolean(
-            b.anti_ai_enabled === 1 ||
-              b.anti_ai_enabled === true ||
-              b.settings_json?.anti_ai_enabled ||
-              pl?.anti_ai_enabled
-          );
+          nextAnti[k] = resolveBlockAntiAiFlag(b, pl, b.settings_json);
         }
       });
       setAntiAi(nextAnti);

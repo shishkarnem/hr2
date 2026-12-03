@@ -20,6 +20,8 @@ import InterviewList from "../components/InterviewList";
 import InterviewWizard from "../components/InterviewWizard";
 import SpendConfirmDialog, { type SpendKind } from "../components/SpendConfirmDialog";
 import CompanyTeamModal from "../components/team/CompanyTeamModal";
+import CompanyRequisitesWorkspace from "../components/onboarding/CompanyRequisitesWorkspace";
+import OnboardingWorkspace from "../components/onboarding/OnboardingWorkspace";
 import { JobProject, Candidate } from "../types";
 import { fetchJobTitles, upsertJobTitle } from "@/lib/jobTitles";
 import {
@@ -46,6 +48,7 @@ import { scoreTone, type ToneLabel } from "@/lib/scoreTone";
 import NotificationsBell from "@/components/NotificationsBell";
 import PWAInstallCard from "@/components/pwa/PWAInstallCard";
 import NotificationSettingsPanel from "@/components/notifications/NotificationSettingsPanel";
+import VacancyNotificationsEditor from "@/components/notifications/VacancyNotificationsEditor";
 import TelegramTargetsEditor, {
   normalizeTargetsCommaList,
   validateTelegramTargetsInput,
@@ -96,6 +99,7 @@ import {
   parseEmployerPublicIdFromPath,
   transliterateToSlug,
 } from "@/lib/links";
+import { canUserAccessAdminPanel } from "@/components/admin/panel/adminConfig";
 
 // ---------------------------------------------------------------------------
 // Mapping helpers: JobProject (camelCase) ↔ VacancyFormValues (snake_case keys
@@ -233,6 +237,8 @@ import {
   HelpCircle,
   MessageSquareCode,
   Archive,
+  ScrollText,
+  Rocket,
 } from "lucide-react";
 import {
   VacancyView,
@@ -269,6 +275,7 @@ export default function EmployerPanel() {
   });
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [isOnboardingContractEditorOpen, setIsOnboardingContractEditorOpen] = useState(false);
   const { run: aiWaitRun } = useAIWait();
   const aiReady = useAIReady();
   const confirm = useConfirm();
@@ -341,7 +348,7 @@ export default function EmployerPanel() {
   }, []);
 
   // Derive active tab from subroute PATH
-  let activeTab: "crm" | "vacancies" | "companies" | "tariff" | "profile" | "interviews" | "training" = "crm";
+  let activeTab: "crm" | "vacancies" | "companies" | "tariff" | "profile" | "interviews" | "training" | "onboarding" = "crm";
   if (path.includes("/vacancies")) {
     activeTab = "vacancies";
   } else if (path.includes("/companies")) {
@@ -354,6 +361,8 @@ export default function EmployerPanel() {
     activeTab = "interviews";
   } else if (path.includes("/training")) {
     activeTab = "training";
+  } else if (path.includes("/onboarding")) {
+    activeTab = "onboarding";
   } else {
     activeTab = "crm";
   }
@@ -1147,25 +1156,34 @@ export default function EmployerPanel() {
   const [planLegalOk, setPlanLegalOk] = useState<boolean>(true);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
 
-  // Admin mode: разрешает администраторам открывать кабинет демо-кандидата и
-  // переходить на лендинги без полноценной регистрации.
+  // Admin mode: показывает кнопку Админ-панель пользователям со статусом admin / super_admin.
   const [isAdmin, setIsAdmin] = useState(false);
   useEffect(() => {
     let cancelled = false;
     (async () => {
       let resolvedAdmin = false;
-      const token = localStorage.getItem("emp_token") || localStorage.getItem("employer_token");
+      const token =
+        localStorage.getItem("emp_token") ||
+        localStorage.getItem("employer_token") ||
+        localStorage.getItem("admin_token");
       if (token) {
         const meRes = await fetch("/api/auth/employer/me", { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
         if (meRes && meRes.ok) {
-          const meData = await meRes.json();
-          const u = meData?.user;
-          const uPid = String(u?.publicId || u?.public_id || "");
-          if (u?.role === "admin" || u?.is_admin || uPid === "100007" || u?.email === "shishkarnem@gmail.com") {
+          const meData = await meRes.json().catch(() => null);
+          resolvedAdmin = canUserAccessAdminPanel(meData?.user);
+          if (!cancelled) {
+            setIsAdmin(resolvedAdmin);
+          }
+          return;
+        }
+        const sessRes = await fetch("/api/admin/session-check", { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+        if (sessRes && sessRes.ok) {
+          const sessData = await sessRes.json().catch(() => null);
+          if (sessData?.authenticated && (sessData?.isAdmin || canUserAccessAdminPanel(sessData?.user))) {
             resolvedAdmin = true;
           }
           if (!cancelled) {
-            setIsAdmin(resolvedAdmin && String(employerId || uPid) === "100007");
+            setIsAdmin(resolvedAdmin);
           }
           return;
         }
@@ -1180,15 +1198,16 @@ export default function EmployerPanel() {
             .select("*")
             .or(`user_id.eq.${user.id},id.eq.${user.id},email.eq.${user.email}`)
             .maybeSingle();
-          if ((data as any)?.role === "admin" || user.email === "shishkarnem@gmail.com") {
-            resolvedAdmin = true;
-          }
+          resolvedAdmin = canUserAccessAdminPanel({
+            ...(data as any),
+            email: (data as any)?.email || user.email,
+          });
         }
       } catch {
         // Ignore remote database connectivity issues
       }
       if (!cancelled) {
-        setIsAdmin(resolvedAdmin && String(employerId) === "100007");
+        setIsAdmin(resolvedAdmin);
       }
     })();
     return () => { cancelled = true; };
@@ -2250,7 +2269,12 @@ export default function EmployerPanel() {
   const [auditFilter, setAuditFilter] = useState<"all" | "info" | "success" | "warning">("all");
 
   // Synchronized Full-Stack Fetching
+  const fetchCompaniesPromiseRef = useRef<Promise<void> | null>(null);
   const fetchCompanies = async () => {
+    if (fetchCompaniesPromiseRef.current) {
+      return fetchCompaniesPromiseRef.current;
+    }
+    const runPromise = (async () => {
     try {
       if (!isEmployerPublicIdCandidate(employerId)) {
         setCompaniesList([]);
@@ -2333,7 +2357,12 @@ export default function EmployerPanel() {
       );
     } catch (err) {
       console.error("Error loading companies from server:", err);
+    } finally {
+      fetchCompaniesPromiseRef.current = null;
     }
+    })();
+    fetchCompaniesPromiseRef.current = runPromise;
+    return runPromise;
   };
 
   const fetchEmployerData = async () => {
@@ -2929,10 +2958,9 @@ export default function EmployerPanel() {
   }, [employerId]);
 
   // Immediate refresh of the companies list whenever the employerId changes
-  // (e.g. when the user navigates into /emp{id}/companies). The 4-second
-  // polling above eventually loads it too, but UX should be instant.
+  // (e.g. when the user navigates into /emp{id}/companies) if fetchData is not already running it.
   useEffect(() => {
-    if (!employerId) return;
+    if (!employerId || fetchDataInFlightRef.current) return;
     fetchCompanies();
   }, [employerId]);
 
@@ -5450,6 +5478,16 @@ export default function EmployerPanel() {
               </button>
 
               <button
+                onClick={() => { navigate(`/emp${employerId}/onboarding`); setMobileMenuOpen(false); }}
+                className={`w-full text-left font-bold text-[14px] p-2.5 rounded-xl flex flex-col items-start gap-1 transition ${activeTab === "onboarding" ? "bg-transparent text-[#E7C768] border border-[#E7C768] shadow" : "bg-transparent text-slate-200 hover:bg-white/5 border border-transparent"}`}
+              >
+                <span className="text-[14px] border border-[#E7C768]/40 text-[#E7C768] px-2 py-0.5 rounded font-mono font-bold bg-transparent">Шаг 6</span>
+                <span className="flex items-center gap-1.5 text-[14px]">
+                  <Rocket className="w-4 h-4 text-[#D99E41]" /> Онбординг
+                </span>
+              </button>
+
+              <button
                 onClick={() => { navigate(`/emp${employerId}/crm`); setMobileMenuOpen(false); }}
                 className={`w-full text-left font-bold text-sm p-2.5 rounded-xl flex flex-col items-start gap-1 transition ${activeTab === "crm" ? "bg-transparent text-[#E7C768] border border-[#E7C768] shadow" : "bg-transparent text-slate-200 hover:bg-white/5 border border-transparent"}`}
               >
@@ -5476,7 +5514,13 @@ export default function EmployerPanel() {
       </header>
 
       {/* Main Workspace Frame */}
-      <div className={`w-full mx-auto py-6 px-4 md:px-6 pb-28 lg:pb-6 grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] gap-6 flex-1 min-w-0 ${activeTab === "crm" ? "max-w-[1800px]" : "max-w-7xl"}`}>
+      <div
+        className={`w-full mx-auto py-6 pb-28 lg:pb-6 grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] gap-6 flex-1 min-w-0 ${
+          activeTab === "onboarding" && isOnboardingContractEditorOpen
+            ? "max-w-none px-[5%]"
+            : `px-4 md:px-6 ${activeTab === "crm" ? "max-w-[1800px]" : "max-w-7xl"}`
+        }`}
+      >
         
         {/* Left Side Tab Drawer (Desktop Only) */}
         <aside className="hidden lg:block sidebar-readable space-y-4 lg:sticky lg:top-[88px] lg:self-start">
@@ -5577,6 +5621,17 @@ export default function EmployerPanel() {
                 <span className="text-[14px] border border-[#E7C768]/40 text-[#E7C768] px-2 py-0.5 rounded font-mono font-bold bg-transparent">Шаг 5</span>
                 <span className="flex items-center gap-1.5 text-[14px]">
                   <MessageSquare className="w-4 h-4 text-[#D99E41]" /> Интервью (ИИ)
+                </span>
+              </button>
+
+              <button
+                onClick={() => navigate(`/emp${employerId}/onboarding`)}
+                data-tour="nav.onboarding"
+                className={`w-full text-left font-bold text-[14px] p-2 rounded-xl flex flex-col items-start gap-0.5 transition-all ${activeTab === "onboarding" ? "bg-transparent text-[#E7C768] border border-[#E7C768] shadow" : "bg-transparent text-slate-200 hover:bg-white/5 border border-transparent"}`}
+              >
+                <span className="text-[14px] border border-[#E7C768]/40 text-[#E7C768] px-2 py-0.5 rounded font-mono font-bold bg-transparent">Шаг 6</span>
+                <span className="flex items-center gap-1.5 text-[14px]">
+                  <Rocket className="w-4 h-4 text-[#D99E41]" /> Онбординг
                 </span>
               </button>
 
@@ -6337,7 +6392,7 @@ export default function EmployerPanel() {
                 verdictCounts={verdictCounts}
                 matchedCount={filteredCandidates.length}
                 onResetAll={handleResetAllCrmFilters}
-                isAdmin={isAdmin}
+                isAdmin={isSuperAdminCrm}
                 availableCustomFields={allAvailableCustomFields}
               />
 
@@ -6965,7 +7020,20 @@ export default function EmployerPanel() {
           )}
 
           {/* PAGE 3: MY COMPANIES */}
-          {activeTab === "companies" && (
+          {activeTab === "companies" && (() => {
+            const reqMatch = path.match(/\/companies\/([^/]+)\/(requisites|contracts)\/?$/i);
+            const reqCompanyId = reqMatch ? decodeURIComponent(reqMatch[1]) : null;
+            if (reqCompanyId) {
+              return (
+                <CompanyRequisitesWorkspace
+                  companyId={reqCompanyId}
+                  employerId={employerId}
+                  onBack={() => navigate(`/emp${employerId}/companies`)}
+                  onGoToOnboarding={() => navigate(`/emp${employerId}/onboarding`)}
+                />
+              );
+            }
+            return (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start text-left">
               {/* Left Column (2 cols on lg) */}
               <div className="lg:col-span-2 space-y-6">
@@ -7851,6 +7919,18 @@ export default function EmployerPanel() {
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    navigate(`/emp${employerId}/companies/${encodeURIComponent(String(comp.id))}/requisites`);
+                                  }}
+                                  className="bg-transparent hover:bg-white/10 border border-[#E7C768]/60 text-[#F4EE8E] hover:text-white text-sm font-bold px-3 py-1.5 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+                                  title="Реквизиты, логотип, подписи и печати компании"
+                                >
+                                  <Building2 className="w-3.5 h-3.5 text-[#E7C768]" />
+                                  <span>Реквизиты</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={(e) => { e.stopPropagation(); openEditCompanyWizard(comp); }}
                                   className="bg-transparent hover:bg-white/10 border border-white/20 text-[#E7C768] text-sm font-bold px-3 py-1.5 rounded-xl transition cursor-pointer"
                                 >
@@ -8141,7 +8221,8 @@ export default function EmployerPanel() {
               </div>
             </div>
           </div>
-        )}
+            );
+          })()}
           
           {/* PAGE 4: BILLS & ACCOUNTS - DYNAMIC BALANCE & SHIELD */}
           {activeTab === "tariff" && (
@@ -9456,6 +9537,18 @@ export default function EmployerPanel() {
                                   role="employer"
                                   employerId={employerId}
                                   embedded={true}
+                                  vacancyOptions={projects
+                                    .filter((p: any) => !p.deleted_at)
+                                    .map((p: any) => ({
+                                      id: String(p.id),
+                                      companyName: String(p.company_name || p.companyName || "").trim(),
+                                      roleName: String(p.role_name || p.roleName || "").trim(),
+                                    }))}
+                                  telegramTargetsOverride={{
+                                    telegram_user_ids: tempTelegramChatId,
+                                    telegram_group_ids: tempTelegramGroupIds,
+                                    telegram_channel_ids: tempTelegramChannelIds,
+                                  }}
                                   onConfigSynced={(cfg) => {
                                     const nextEv = {
                                       new_candidate: cfg.event_channels?.new_candidate?.telegram ?? cfg.events?.new_candidate ?? true,
@@ -9924,6 +10017,21 @@ export default function EmployerPanel() {
                 />
               )}
             </>
+          )}
+
+          {activeTab === "onboarding" && (
+            <OnboardingWorkspace
+              projects={projects}
+              companies={companiesList}
+              employerId={employerId}
+              employerName={profileName || googleName || undefined}
+              onOpenCompanyRequisites={(compId) =>
+                navigate(`/emp${employerId}/companies/${encodeURIComponent(compId)}/requisites`)
+              }
+              onOpenCompaniesPage={() => navigate(`/emp${employerId}/companies`)}
+              onOpenVacanciesPage={() => navigate(`/emp${employerId}/vacancies`)}
+              onContractEditorOpenChange={setIsOnboardingContractEditorOpen}
+            />
           )}
 
         </main>
@@ -10435,134 +10543,64 @@ export default function EmployerPanel() {
                 onAudit={addAuditEvent}
               />
 
-              {/* Telegram notification routing for this vacancy */}
+              {/* Full Vacancy Notification Settings (Responsibles + Inheritance + Bell/Push/Telegram Matrix + Per-Event Tests) */}
               {(() => {
-                const rawNotif = (editingProject as any).notifications_config || (editingProject as any).notificationsConfig;
-                let notifObj: any = {
-                  custom_enabled: false,
-                  telegram_group_ids: "",
-                  telegram_channel_ids: "",
-                  telegram_user_ids: "",
-                  events: {
-                    new_candidate: true,
-                    interview_stages: true,
-                    interview_reject: true,
-                    interview_success: true,
-                    training_progress: true,
-                    certificate_ready: true,
-                  },
-                };
-                if (typeof rawNotif === "string") {
-                  try { notifObj = { ...notifObj, ...JSON.parse(rawNotif) }; } catch {}
-                } else if (rawNotif && typeof rawNotif === "object") {
-                  notifObj = { ...notifObj, ...rawNotif };
-                }
-
-                const updateVacancyNotif = (patch: any) => {
-                  const updated = { ...notifObj, ...patch };
-                  setEditingProject({
-                    ...editingProject,
-                    notifications_config: updated,
-                    notificationsConfig: updated,
-                  } as any);
-                };
-
-                const evList = [
-                  { key: "new_candidate", label: "Новые отклики соискателей" },
-                  { key: "interview_stages", label: "Этапы Интервью (резюме, чек-лист, ситуации)" },
-                  { key: "interview_reject", label: "Интервью Отказ", legacyKey: "interview_passed" },
-                  { key: "interview_success", label: "Интервью Успех", legacyKey: "interview_passed" },
-                  { key: "training_progress", label: "Прохождение этапов обучения" },
-                  { key: "certificate_ready", label: "Сертификат Готов", legacyKey: "test_passed" },
+                const ep: any = editingProject;
+                const respList: string[] =
+                  Array.isArray(ep.responsible_employer_ids) && ep.responsible_employer_ids.length > 0
+                    ? ep.responsible_employer_ids
+                    : Array.isArray(ep.responsibleEmployerIds) && ep.responsibleEmployerIds.length > 0
+                    ? ep.responsibleEmployerIds
+                    : ep.responsible_employer_id || ep.responsibleEmployerId || ep.employer_id || ep.employerId || employerId
+                    ? [
+                        String(
+                          ep.responsible_employer_id ||
+                            ep.responsibleEmployerId ||
+                            ep.employer_id ||
+                            ep.employerId ||
+                            employerId
+                        ),
+                      ]
+                    : [];
+                const combinedMembers = [
+                  ...editingCompanyTeam.map((m) => ({
+                    id: m.id,
+                    public_id: m.public_id,
+                    name: m.name,
+                    email: m.email,
+                    roleLabel: m.roleLabel,
+                  })),
+                  ...((editingCompanyIdForTeam && companyTeamMembersCache[editingCompanyIdForTeam]) || []),
                 ];
-
                 return (
-                  <div className="bg-transparent border border-white/20 rounded-2xl p-4 sm:p-5 space-y-4">
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-lg">📢</span>
-                        <h3 className="text-[14px] font-bold text-[#E7C768]">
-                          Оповещения в Telegram по этой вакансии
-                        </h3>
-                      </div>
-                      <label className="flex items-center gap-2 cursor-pointer select-none text-[14px] text-slate-200">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(notifObj.custom_enabled)}
-                          onChange={(e) => updateVacancyNotif({ custom_enabled: e.target.checked })}
-                          className="w-4 h-4 rounded border-white/30 text-[#E7C768] focus:ring-0 cursor-pointer"
-                        />
-                        <span>Индивидуальные настройки для этой вакансии</span>
-                      </label>
-                    </div>
-
-                    <p className="text-[14px] text-slate-300">
-                      {notifObj.custom_enabled
-                        ? "Оповещения по откликам и этапам этой вакансии отправляются в указанные ниже чаты / каналы."
-                        : "По умолчанию используются чаты и каналы, указанные в вашем профиле работодателя. Включите опцию выше, если хотите направлять уведомления по этой вакансии в отдельный командный чат или канал."}
-                    </p>
-
-                    {notifObj.custom_enabled && (
-                      <div className="space-y-3.5 pt-2 border-t border-white/10">
-                        <div>
-                          <label className="block text-[14px] text-slate-200 font-bold mb-1">
-                            Групповые чаты / каналы для этой вакансии (ID через запятую):
-                          </label>
-                          <input
-                            type="text"
-                            value={notifObj.telegram_group_ids || ""}
-                            onChange={(e) => updateVacancyNotif({ telegram_group_ids: e.target.value })}
-                            placeholder="например: -1001234567890, -1009876543210"
-                            className="w-full bg-white/5 border border-white/20 rounded-xl px-3.5 py-2.5 text-[14px] text-white font-mono placeholder-slate-400 focus:outline-none focus:border-[#E7C768] transition-colors"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[14px] text-slate-200 font-bold mb-1">
-                            Публичные каналы / группы (username или ссылки):
-                          </label>
-                          <input
-                            type="text"
-                            value={notifObj.telegram_channel_ids || ""}
-                            onChange={(e) => updateVacancyNotif({ telegram_channel_ids: e.target.value })}
-                            placeholder="например: @hr_sales, https://t.me/vacancy_team"
-                            className="w-full bg-white/5 border border-white/20 rounded-xl px-3.5 py-2.5 text-[14px] text-white font-mono placeholder-slate-400 focus:outline-none focus:border-[#E7C768] transition-colors"
-                          />
-                        </div>
-
-                        <div className="bg-transparent border border-white/10 rounded-xl p-3 space-y-2">
-                          <span className="text-[14px] font-bold text-[#E7C768] block">
-                            События по вакансии для отправки:
-                          </span>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[14px]">
-                            {evList.map((ev) => {
-                              const checkedVal =
-                                notifObj.events?.[ev.key] !== undefined
-                                  ? Boolean(notifObj.events[ev.key])
-                                  : ev.legacyKey && notifObj.events?.[ev.legacyKey] !== undefined
-                                  ? Boolean(notifObj.events[ev.legacyKey])
-                                  : true;
-                              return (
-                                <label key={ev.key} className="flex items-center gap-2 cursor-pointer select-none">
-                                  <input
-                                    type="checkbox"
-                                    checked={checkedVal}
-                                    onChange={(e) =>
-                                      updateVacancyNotif({
-                                        events: { ...(notifObj.events || {}), [ev.key]: e.target.checked },
-                                      })
-                                    }
-                                    className="w-4 h-4 rounded border-white/30 text-[#E7C768] focus:ring-0 cursor-pointer"
-                                  />
-                                  <span>{ev.label}</span>
-                                </label>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                  <VacancyNotificationsEditor
+                    employerId={employerId}
+                    projectId={editingProject.id}
+                    companyMembers={combinedMembers}
+                    creatorName={profileName || "Создатель вакансии"}
+                    creatorId={String(ep.employer_id || ep.employerId || employerId || "")}
+                    responsibleIds={respList}
+                    onResponsibleIdsChange={(nextIds) =>
+                      setEditingProject({
+                        ...editingProject,
+                        responsible_employer_id: nextIds[0] || ep.employer_id || employerId,
+                        responsibleEmployerId: nextIds[0] || ep.employer_id || employerId,
+                        responsible_employer_ids: nextIds,
+                        responsibleEmployerIds: nextIds,
+                      } as any)
+                    }
+                    onOpenResponsiblesModal={() =>
+                      setResponsiblesModalTarget({ project: editingProject, mode: "editor" })
+                    }
+                    rawNotificationsConfig={ep.notifications_config || ep.notificationsConfig}
+                    onNotificationsConfigChange={(updated) =>
+                      setEditingProject({
+                        ...editingProject,
+                        notifications_config: updated,
+                        notificationsConfig: updated,
+                      } as any)
+                    }
+                  />
                 );
               })()}
 
@@ -10934,6 +10972,7 @@ export default function EmployerPanel() {
           else if (tab === "tariff" || tab === "billing") navigate(`/emp${employerId}/tariff`);
           else if (tab === "interviews") navigate(`/emp${employerId}/interviews`);
           else if (tab === "training") navigate(`/emp${employerId}/training`);
+          else if (tab === "onboarding") navigate(`/emp${employerId}/onboarding`);
           else if (tab === "profile") navigate(`/emp${employerId}/profile`);
         }}
         onOpenModal={(modal) => {

@@ -20,6 +20,7 @@ export const SUPER_ADMIN_ROLE_SET = new Set([
   "super_admin",
   "super-admin",
   "superadmin",
+  "super admin",
   "супер-админ",
   "суперадмин",
 ]);
@@ -27,6 +28,8 @@ export const SUPER_ADMIN_ROLE_SET = new Set([
 const ADMIN_ROLE_SET = new Set([
   "admin",
   "админ",
+  "администратор",
+  "administrator",
   ...SUPER_ADMIN_ROLE_SET,
 ]);
 

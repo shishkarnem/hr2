@@ -1,37 +1,49 @@
 /**
  * Employer "Общая оценка" — Apple Liquid Glass summary aggregating the three
- * interview stages (resume, checklist, situations) from data already present
- * in candidate_scores. Presentation-only: no AI calls, no mutations.
+ * interview stages (resume, checklist, situations) plus AI overall evaluation
+ * (employer_overall_feedback). Presentation-only: no AI calls, no mutations.
  *
- * Design: light frosted glass on the modal's blue background — no dark
- * surfaces. Green (strengths / green flags), amber (weak sides), rose
- * (red flags). Fully tolerant to missing feedback payloads.
+ * Strictly follows Liquid Glass styling: transparent/blurred surfaces only,
+ * white and gold-gradient text/borders, no red or green colors, no uppercase
+ * transform, minimum 14px text size.
  */
 import React, { useMemo, useState } from "react";
 import { FileText, ClipboardCheck, MessageSquare, Sparkles, AlertTriangle, ShieldAlert, TrendingUp, X } from "lucide-react";
 
 type AnyObj = Record<string, any>;
 
+function parseObj(v: unknown): AnyObj {
+  if (!v) return {};
+  if (typeof v === "object" && !Array.isArray(v)) return v as AnyObj;
+  if (typeof v === "string") {
+    try {
+      const p = JSON.parse(v);
+      return p && typeof p === "object" && !Array.isArray(p) ? (p as AnyObj) : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
 function asArr(v: unknown): any[] { return Array.isArray(v) ? v : []; }
 function asStr(v: unknown): string { return typeof v === "string" ? v.trim() : v == null ? "" : String(v).trim(); }
-function asStrArr(v: unknown): string[] { return asArr(v).map(asStr).filter(Boolean); }
 
-/**
- * Some backends return gaps/strengths as plain strings, others as structured
- * objects (e.g. resume v2: {criterion, finding, impact}). This picks the most
- * human-readable text out of either shape so the UI never renders
- * "[object Object]".
- */
-function textFromItem(v: unknown, keys: string[] = ["finding", "text", "title", "name", "criterion", "explanation", "detail", "description"]): string {
+function textFromItem(
+  v: unknown,
+  keys: string[] = ["finding", "text", "title", "name", "criterion", "explanation", "detail", "description"]
+): string {
   if (v == null) return "";
   if (typeof v === "string") return v.trim();
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   if (typeof v === "object") {
     const o = v as Record<string, any>;
-    // Prefer a rich "finding — impact" phrasing when available.
+    const title = asStr(o.title);
+    const evidence = asStr(o.evidence);
+    if (title && evidence && evidence !== title) return `${title} — ${evidence}`;
     const finding = asStr(o.finding);
     const impact = asStr(o.impact);
-    if (finding && impact) return `${finding} — ${impact}`;
+    if (finding && impact && impact !== finding) return `${finding} — ${impact}`;
     for (const k of keys) {
       const s = asStr(o[k]);
       if (s) return s;
@@ -39,8 +51,18 @@ function textFromItem(v: unknown, keys: string[] = ["finding", "text", "title", 
   }
   return "";
 }
+
 function itemsAsText(v: unknown): string[] {
   return asArr(v).map((x) => textFromItem(x)).filter(Boolean);
+}
+
+function mapSourceLabel(src: unknown, fallback: string): string {
+  const s = asStr(src).toLowerCase();
+  if (s === "resume" || s === "резюме") return "Резюме";
+  if (s === "checklist" || s === "анкета" || s === "чек-лист") return "Анкета";
+  if (s === "situations" || s === "ситуации") return "Ситуации";
+  if (s === "overall" || s === "итог") return "ИИ-итог";
+  return fallback;
 }
 
 function pct(n: number | null | undefined): number | null {
@@ -48,31 +70,34 @@ function pct(n: number | null | undefined): number | null {
   return Math.max(0, Math.min(100, Math.round(Number(n))));
 }
 
-function ringColor(p: number | null): string {
+function ringStroke(p: number | null): string {
   if (p == null) return "rgba(255,255,255,0.35)";
-  if (p >= 80) return "#34d399"; // emerald-400
-  if (p >= 60) return "#fbbf24"; // amber-400
-  return "#fb7185"; // rose-400
+  return p >= 70 ? "#E7C768" : "rgba(255,255,255,0.82)";
 }
 
-function verdictFor(p: number | null): { text: string; cls: string } {
-  if (p == null) return { text: "нет данных", cls: "text-white/70" };
-  if (p >= 80) return { text: "сильный кандидат", cls: "text-emerald-100" };
-  if (p >= 60) return { text: "подходит частично", cls: "text-amber-100" };
-  return { text: "не рекомендован", cls: "text-rose-100" };
+function verdictFor(p: number | null): { text: string; isGold: boolean } {
+  if (p == null) return { text: "нет данных", isGold: false };
+  if (p >= 80) return { text: "сильный кандидат", isGold: true };
+  if (p >= 60) return { text: "подходит частично", isGold: true };
+  return { text: "не рекомендован", isGold: false };
 }
 
-/** Circular progress ring for the stage score. */
+const goldHeadingStyle: React.CSSProperties = {
+  backgroundImage: "linear-gradient(90deg, #F9E7A8 0%, #E7C768 55%, #D4AF37 100%)",
+  WebkitBackgroundClip: "text",
+  WebkitTextFillColor: "transparent",
+};
+
 function ScoreRing({ score }: { score: number | null }) {
   const r = 26;
   const c = 2 * Math.PI * r;
   const p = score ?? 0;
   const dash = (p / 100) * c;
-  const color = ringColor(score);
+  const color = ringStroke(score);
   return (
     <div className="relative w-[68px] h-[68px] shrink-0">
       <svg viewBox="0 0 68 68" className="w-full h-full -rotate-90">
-        <circle cx="34" cy="34" r={r} stroke="rgba(255,255,255,0.18)" strokeWidth="6" fill="none" />
+        <circle cx="34" cy="34" r={r} stroke="rgba(255,255,255,0.22)" strokeWidth="6" fill="none" />
         <circle
           cx="34" cy="34" r={r}
           stroke={color} strokeWidth="6" fill="none"
@@ -82,7 +107,7 @@ function ScoreRing({ score }: { score: number | null }) {
         />
       </svg>
       <div className="absolute inset-0 grid place-items-center">
-        <span className="text-[15px] font-black tracking-tight text-white">
+        <span className="text-[15px] font-bold tracking-tight text-white">
           {score != null ? score : "—"}
         </span>
       </div>
@@ -99,9 +124,8 @@ function StageCard({ icon, title, score, headline }: {
   return (
     <>
       <div
-        className={`rounded-2xl p-4 min-w-0 border border-white/25 shadow-[0_10px_40px_-15px_rgba(255,255,255,0.15)] ${hasText ? "cursor-pointer hover:border-white/40 transition" : ""}`}
+        className={`bg-transparent rounded-2xl p-4 min-w-0 border border-white/30 ${hasText ? "cursor-pointer hover:border-[#E7C768] transition" : ""}`}
         style={{
-          background: "linear-gradient(135deg, rgba(255,255,255,0.16), rgba(255,255,255,0.06))",
           backdropFilter: "blur(18px)",
           WebkitBackdropFilter: "blur(18px)",
         }}
@@ -110,20 +134,24 @@ function StageCard({ icon, title, score, headline }: {
         tabIndex={hasText ? 0 : undefined}
         onKeyDown={hasText ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen(true); } } : undefined}
       >
-        {/* Ring floats left so the text wraps around it. */}
         <div className="float-left mr-3 mb-1">
           <ScoreRing score={score} />
         </div>
-        <div className="flex items-center gap-1.5 text-white/90 text-[11px] font-bold uppercase tracking-wider">
-          <span className="opacity-80">{icon}</span>{title}
+        <div className="flex items-center gap-1.5 text-[14px] font-bold text-white" style={goldHeadingStyle}>
+          <span className="text-[#E7C768]">{icon}</span>{title}
         </div>
-        <div className={`text-[13px] font-extrabold mt-0.5 ${v.cls}`}>{v.text}</div>
+        <div
+          className={`text-[14px] font-semibold mt-0.5 ${v.isGold ? "" : "text-white/85"}`}
+          style={v.isGold ? goldHeadingStyle : undefined}
+        >
+          {v.text}
+        </div>
         {headline && (
           <div
-            className="text-[12px] text-white/80 mt-1 leading-snug break-words overflow-hidden"
+            className="text-[14px] text-white/90 mt-1.5 leading-snug break-words overflow-hidden"
             style={{
               display: "-webkit-box",
-              WebkitLineClamp: 8,
+              WebkitLineClamp: 6,
               WebkitBoxOrient: "vertical",
             }}
           >
@@ -132,7 +160,7 @@ function StageCard({ icon, title, score, headline }: {
         )}
         <div className="clear-both" />
         {hasText && (
-          <div className="mt-2 text-[10px] font-black uppercase tracking-wider text-[#E7C768]/90">
+          <div className="mt-2 text-[14px] font-semibold" style={goldHeadingStyle}>
             Читать полностью →
           </div>
         )}
@@ -140,38 +168,37 @@ function StageCard({ icon, title, score, headline }: {
 
       {open && (
         <div
-          className="fixed inset-0 z-[10000] grid place-items-center p-4"
-          style={{ background: "rgba(23,52,79,0.55)", backdropFilter: "blur(6px)" }}
+          className="fixed inset-0 z-[10000] grid place-items-center p-4 bg-transparent"
+          style={{ backdropFilter: "blur(14px)", WebkitBackdropFilter: "blur(14px)" }}
           onClick={() => setOpen(false)}
         >
           <div
-            className="relative w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-3xl p-6 border border-white/30 text-white"
+            className="relative w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-3xl p-6 border text-white bg-transparent"
             style={{
-              background: "linear-gradient(135deg, rgba(38,85,130,0.95), rgba(23,52,79,0.95))",
-              backdropFilter: "blur(22px)",
-              WebkitBackdropFilter: "blur(22px)",
-              boxShadow: "0 30px 80px -20px rgba(0,0,0,0.6)",
+              borderColor: "rgba(231,199,104,0.65)",
+              backdropFilter: "blur(24px)",
+              WebkitBackdropFilter: "blur(24px)",
             }}
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="absolute top-3 right-3 grid place-items-center w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 border border-white/25 transition"
+              className="absolute top-3 right-3 grid place-items-center w-9 h-9 rounded-full bg-transparent hover:border-[#E7C768] border border-white/30 transition cursor-pointer"
               aria-label="Закрыть"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4 text-white" />
             </button>
             <div className="flex items-center gap-3 mb-4 pr-10">
               <ScoreRing score={score} />
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-white/90 text-[11px] font-bold uppercase tracking-wider">
-                  <span className="opacity-80">{icon}</span>{title}
+                <div className="flex items-center gap-1.5 text-[15px] font-bold" style={goldHeadingStyle}>
+                  <span className="text-[#E7C768]">{icon}</span>{title}
                 </div>
-                <div className={`text-sm font-extrabold mt-0.5 ${v.cls}`}>{v.text}</div>
+                <div className="text-[14px] font-semibold mt-0.5 text-white/90">{v.text}</div>
               </div>
             </div>
-            <div className="text-[13.5px] text-white/90 leading-relaxed whitespace-pre-wrap break-words">
+            <div className="text-[14px] text-white leading-relaxed whitespace-pre-wrap break-words">
               {headline}
             </div>
           </div>
@@ -184,47 +211,50 @@ function StageCard({ icon, title, score, headline }: {
 type TagItem = { text: string; source: string };
 
 function Panel({
-  icon, title, accent, items, empty, testId,
+  icon, title, goldAccent, items, empty, testId,
 }: {
-  icon: React.ReactNode; title: string;
-  accent: "emerald" | "amber" | "rose" | "sky";
-  items: TagItem[]; empty: string; testId?: string;
+  icon: React.ReactNode;
+  title: string;
+  goldAccent?: boolean;
+  items: TagItem[];
+  empty: string;
+  testId?: string;
 }) {
-  const tint = {
-    emerald: { bg: "rgba(52,211,153,0.14)", brd: "rgba(110,231,183,0.45)", head: "text-emerald-100", dot: "bg-emerald-300" },
-    amber:   { bg: "rgba(251,191,36,0.14)", brd: "rgba(252,211,77,0.45)",  head: "text-amber-100",   dot: "bg-amber-300" },
-    rose:    { bg: "rgba(251,113,133,0.14)", brd: "rgba(253,164,175,0.5)", head: "text-rose-100",    dot: "bg-rose-300" },
-    sky:     { bg: "rgba(125,211,252,0.14)", brd: "rgba(186,230,253,0.45)", head: "text-sky-100",    dot: "bg-sky-300" },
-  }[accent];
-
   return (
     <div
       data-testid={testId}
-      className="rounded-2xl p-4 border"
+      className="bg-transparent rounded-2xl p-4 border"
       style={{
-        background: `linear-gradient(135deg, ${tint.bg}, rgba(255,255,255,0.05))`,
-        borderColor: tint.brd,
+        borderColor: goldAccent ? "rgba(231,199,104,0.65)" : "rgba(255,255,255,0.32)",
         backdropFilter: "blur(18px)",
         WebkitBackdropFilter: "blur(18px)",
       }}
     >
-      <div className={`flex items-center gap-2 text-[11px] font-black uppercase tracking-wider ${tint.head} mb-3`}>
-        <span className="grid place-items-center w-6 h-6 rounded-full bg-white/15 border border-white/25">
+      <div className="flex items-center gap-2 text-[15px] font-bold mb-3">
+        <span
+          className="grid place-items-center w-7 h-7 rounded-full bg-transparent border"
+          style={{ borderColor: goldAccent ? "rgba(231,199,104,0.65)" : "rgba(255,255,255,0.35)" }}
+        >
           {icon}
         </span>
-        {title}
-        <span className="ml-auto text-white/60 text-[10px] font-bold">{items.length}</span>
+        <span style={goldAccent ? goldHeadingStyle : undefined} className={goldAccent ? "" : "text-white"}>
+          {title}
+        </span>
+        <span className="ml-auto text-white/80 text-[14px] font-semibold">{items.length}</span>
       </div>
       {items.length === 0 ? (
-        <div className="text-[12px] text-white/60 italic">{empty}</div>
+        <div className="text-[14px] text-white/80">{empty}</div>
       ) : (
-        <ul className="space-y-2">
+        <ul className="space-y-2.5">
           {items.map((it, i) => (
-            <li key={i} className="flex gap-2 text-[13px] text-white leading-snug">
-              <span className={`mt-[7px] w-1.5 h-1.5 shrink-0 rounded-full ${tint.dot}`} />
+            <li key={i} className="flex gap-2.5 text-[14px] text-white leading-snug">
+              <span
+                className="mt-[8px] w-1.5 h-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: goldAccent ? "#E7C768" : "#FFFFFF" }}
+              />
               <div className="min-w-0">
-                <div>{it.text}</div>
-                <div className="text-[10px] uppercase tracking-wider text-white/50 font-bold mt-0.5">{it.source}</div>
+                <div className="break-words">{it.text}</div>
+                <div className="text-[14px] text-white/70 font-medium mt-0.5">{it.source}</div>
               </div>
             </li>
           ))}
@@ -252,6 +282,7 @@ export default function EmployerOverallSummary({
   checklistScore, checklistFeedback,
   situationsScore, situationsFeedback,
   overallScore,
+  employerOverallFeedback,
 }: {
   resumeScore: number | null | undefined;
   resumeFeedback: AnyObj | string | null | undefined;
@@ -260,35 +291,54 @@ export default function EmployerOverallSummary({
   situationsScore: number | null | undefined;
   situationsFeedback: AnyObj | string | null | undefined;
   overallScore: number | null | undefined;
+  employerOverallFeedback?: AnyObj | string | null | undefined;
 }) {
   const view = useMemo(() => {
-    const rf = (resumeFeedback && typeof resumeFeedback === "object") ? resumeFeedback as AnyObj : {};
-    const cf = (checklistFeedback && typeof checklistFeedback === "object") ? checklistFeedback as AnyObj : {};
-    const sf = (situationsFeedback && typeof situationsFeedback === "object") ? situationsFeedback as AnyObj : {};
+    const rf = parseObj(resumeFeedback);
+    const cf = parseObj(checklistFeedback);
+    const sf = parseObj(situationsFeedback);
+    const eo = parseObj(employerOverallFeedback);
 
     const strengths: TagItem[] = [];
     const weak: TagItem[] = [];
     const greenFlags: TagItem[] = [];
     const redFlags: TagItem[] = [];
 
+    const pushRisks = (arr: unknown, defaultSrc: string) => {
+      asArr(arr).forEach((r: any) => {
+        const title = textFromItem(r, ["title", "finding", "text", "evidence", "name"]);
+        if (!title) return;
+        const src = mapSourceLabel(r?.source, defaultSrc);
+        const sev = asStr(r?.severity).toLowerCase();
+        if (sev.includes("высок") || sev.includes("critical") || sev.includes("high")) {
+          redFlags.push({ text: title, source: src });
+        } else {
+          weak.push({ text: title, source: src });
+        }
+      });
+    };
+
+    const pushFlags = (arr: unknown, target: TagItem[], defaultSrc: string) => {
+      asArr(arr).forEach((item: any) => {
+        const text = textFromItem(item, ["title", "finding", "text", "evidence", "name"]);
+        if (!text) return;
+        target.push({ text, source: mapSourceLabel(item?.source, defaultSrc) });
+      });
+    };
+
+    // ---- Overall AI evaluation (generated when interview situations complete) ----
+    itemsAsText(eo.strengths).forEach((t) => strengths.push({ text: t, source: "ИИ-итог" }));
+    itemsAsText(eo.gaps).forEach((t) => weak.push({ text: t, source: "ИИ-итог" }));
+    pushFlags(eo.green_flags, greenFlags, "ИИ-итог");
+    pushFlags(eo.red_flags, redFlags, "ИИ-итог");
+    pushRisks(eo.risks, "ИИ-итог");
+
     // ---- Resume ----
-    itemsAsText(rf.strengths).forEach(t => strengths.push({ text: t, source: "Резюме" }));
-    itemsAsText(rf.gaps).forEach(t => weak.push({ text: t, source: "Резюме" }));
-    asArr(rf.risks).forEach((r: any) => {
-      const title = asStr(r?.title) || textFromItem(r);
-      if (!title) return;
-      const sev = asStr(r?.severity).toLowerCase();
-      if (sev.includes("высок") || sev.includes("critical") || sev.includes("high")) {
-        redFlags.push({ text: title, source: "Резюме" });
-      } else {
-        weak.push({ text: title, source: "Резюме" });
-      }
-    });
-    asArr(rf.red_flags).forEach((r: any) => {
-      const t = asStr(r?.title) || textFromItem(r);
-      if (t) redFlags.push({ text: t, source: "Резюме" });
-    });
-    // Resume "matches" with degree "полностью" — treat as green flags.
+    itemsAsText(rf.strengths).forEach((t) => strengths.push({ text: t, source: "Резюме" }));
+    itemsAsText(rf.gaps).forEach((t) => weak.push({ text: t, source: "Резюме" }));
+    pushRisks(rf.risks, "Резюме");
+    pushFlags(rf.red_flags, redFlags, "Резюме");
+    pushFlags(rf.green_flags, greenFlags, "Резюме");
     asArr(rf.matches).forEach((m: any) => {
       const degree = asStr(m?.degree).toLowerCase();
       if (!degree.includes("полност")) return;
@@ -297,72 +347,40 @@ export default function EmployerOverallSummary({
     });
 
     // ---- Checklist ----
-    itemsAsText(cf.strengths).forEach(t => strengths.push({ text: t, source: "Анкета" }));
-    itemsAsText(cf.gaps).forEach(t => weak.push({ text: t, source: "Анкета" }));
-    asArr(cf.risks).forEach((r: any) => {
-      const title = asStr(r?.title) || textFromItem(r);
-      const sev = asStr(r?.severity).toLowerCase();
-      if (!title) return;
-      if (sev.includes("высок") || sev.includes("critical") || sev.includes("high")) {
-        redFlags.push({ text: title, source: "Анкета" });
-      } else {
-        weak.push({ text: title, source: "Анкета" });
-      }
-    });
-    asArr(cf.red_flags).forEach((r: any) => {
-      const t = asStr(r?.title) || textFromItem(r);
-      if (t) redFlags.push({ text: t, source: "Анкета" });
-    });
+    itemsAsText(cf.strengths).forEach((t) => strengths.push({ text: t, source: "Анкета" }));
+    itemsAsText(cf.gaps).forEach((t) => weak.push({ text: t, source: "Анкета" }));
+    pushRisks(cf.risks, "Анкета");
+    pushFlags(cf.red_flags, redFlags, "Анкета");
+    pushFlags(cf.green_flags, greenFlags, "Анкета");
 
     // ---- Situations ----
-    itemsAsText(sf.strengths).forEach(t => strengths.push({ text: t, source: "Ситуации" }));
-    itemsAsText(sf.competencies_demonstrated).forEach(t => strengths.push({ text: t, source: "Ситуации" }));
-    itemsAsText(sf.areas_to_improve).forEach(t => weak.push({ text: t, source: "Ситуации" }));
-    itemsAsText(sf.competencies_weak).forEach(t => weak.push({ text: t, source: "Ситуации" }));
-    asArr(sf.risks).forEach((r: any) => {
-      const title = asStr(r?.title) || textFromItem(r);
-      const sev = asStr(r?.severity).toLowerCase();
-      if (!title) return;
-      if (sev.includes("высок") || sev.includes("critical") || sev.includes("high")) {
-        redFlags.push({ text: title, source: "Ситуации" });
-      } else {
-        weak.push({ text: title, source: "Ситуации" });
-      }
-    });
-    asArr(sf.red_flags).forEach((r: any) => {
-      const t = asStr(r?.title) || textFromItem(r);
-      if (t) redFlags.push({ text: t, source: "Ситуации" });
-    });
+    itemsAsText(sf.strengths).forEach((t) => strengths.push({ text: t, source: "Ситуации" }));
+    itemsAsText(sf.competencies_demonstrated).forEach((t) => strengths.push({ text: t, source: "Ситуации" }));
+    itemsAsText(sf.areas_to_improve).forEach((t) => weak.push({ text: t, source: "Ситуации" }));
+    itemsAsText(sf.competencies_weak).forEach((t) => weak.push({ text: t, source: "Ситуации" }));
+    pushRisks(sf.risks, "Ситуации");
+    pushFlags(sf.red_flags, redFlags, "Ситуации");
+    pushFlags(sf.green_flags, greenFlags, "Ситуации");
 
-    // ---- Green flags — derive from top-scoring items across stages ----
-    // Situations items scored ≥85/100
+    // Situations items scored >=85/100 (only concise insights, never raw quiz questions)
     asArr(sf.items).forEach((it: any) => {
       const sc = Number(it?.score);
       if (Number.isFinite(sc) && sc >= 85) {
         const t = asStr(it?.title || it?.feedback);
-        if (t) greenFlags.push({ text: t, source: "Ситуации" });
-      }
-    });
-    // Checklist items with full score (score === max, both defined)
-    asArr(cf.items).forEach((it: any) => {
-      const sc = Number(it?.score);
-      const mx = Number(it?.max);
-      if (Number.isFinite(sc) && Number.isFinite(mx) && mx > 0 && sc >= mx) {
-        const t = asStr(it?.question);
-        if (t) greenFlags.push({ text: t, source: "Анкета" });
+        if (t && !t.endsWith("?")) greenFlags.push({ text: t, source: "Ситуации" });
       }
     });
 
     return {
       strengths: dedupe(strengths, 6),
       weak: dedupe(weak, 6),
-      greenFlags: dedupe(greenFlags, 5),
-      redFlags: dedupe(redFlags, 5),
+      greenFlags: dedupe(greenFlags, 6),
+      redFlags: dedupe(redFlags, 6),
       resumeHead: asStr(rf.summary),
       checklistHead: asStr(cf.summary),
       situationsHead: asStr(sf.summary) || asStr(sf.advice),
     };
-  }, [resumeFeedback, checklistFeedback, situationsFeedback]);
+  }, [resumeFeedback, checklistFeedback, situationsFeedback, employerOverallFeedback]);
 
   const rs = pct(resumeScore);
   const cs = pct(checklistScore);
@@ -378,17 +396,16 @@ export default function EmployerOverallSummary({
     return (
       <div
         data-testid="overall-summary-empty"
-        className="rounded-2xl p-6 text-center border border-white/25 text-white/85"
+        className="bg-transparent rounded-2xl p-6 text-center border border-white/30 text-white"
         style={{
-          background: "linear-gradient(135deg, rgba(255,255,255,0.14), rgba(255,255,255,0.05))",
           backdropFilter: "blur(18px)",
           WebkitBackdropFilter: "blur(18px)",
         }}
       >
-        <Sparkles className="w-6 h-6 mx-auto mb-2 opacity-80" />
-        <div className="text-sm font-bold">Данных для общей оценки пока нет</div>
-        <div className="text-xs text-white/70 mt-1">
-          Как только кандидат завершит этапы интервью, здесь появится сводный AI-разбор.
+        <Sparkles className="w-6 h-6 mx-auto mb-2 text-[#E7C768]" />
+        <div className="text-[15px] font-bold" style={goldHeadingStyle}>Данных для общей оценки пока нет</div>
+        <div className="text-[14px] text-white/85 mt-1">
+          Как только кандидат завершит этапы интервью, здесь появится сводный ИИ-разбор.
         </div>
       </div>
     );
@@ -396,72 +413,74 @@ export default function EmployerOverallSummary({
 
   return (
     <div data-testid="overall-summary" className="space-y-4">
-      {/* Overall verdict headline */}
       <div
-        className="rounded-2xl p-5 border border-white/25 flex items-center gap-4"
+        className="bg-transparent rounded-2xl p-5 border flex items-center gap-4"
         style={{
-          background: "linear-gradient(135deg, rgba(231,199,104,0.18), rgba(255,255,255,0.06))",
+          borderColor: "rgba(231,199,104,0.65)",
           backdropFilter: "blur(18px)",
           WebkitBackdropFilter: "blur(18px)",
         }}
       >
-        <div className="grid place-items-center w-14 h-14 rounded-2xl border border-white/30 bg-white/10">
-          <TrendingUp className="w-7 h-7 text-white" />
+        <div
+          className="grid place-items-center w-14 h-14 rounded-2xl border bg-transparent shrink-0"
+          style={{ borderColor: "rgba(231,199,104,0.65)" }}
+        >
+          <TrendingUp className="w-7 h-7 text-[#E7C768]" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[11px] font-black uppercase tracking-wider text-white/70">
+          <div className="text-[14px] font-bold" style={goldHeadingStyle}>
             Средний балл по интервью
           </div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-black text-white">{os != null ? os : "—"}</span>
-            <span className="text-white/70 text-sm">/ 100</span>
-            <span className={`ml-2 text-[13px] font-extrabold ${overallV.cls}`}>· {overallV.text}</span>
+          <div className="flex flex-wrap items-baseline gap-2 mt-0.5">
+            <span className="text-3xl font-bold text-white">{os != null ? os : "—"}</span>
+            <span className="text-white/80 text-[14px]">/ 100</span>
+            <span
+              className="ml-1 text-[15px] font-bold text-white"
+              style={overallV.isGold ? goldHeadingStyle : undefined}
+            >
+              · {overallV.text}
+            </span>
           </div>
         </div>
       </div>
 
-      {/* Per-stage score cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <StageCard icon={<FileText className="w-3.5 h-3.5" />} title="Резюме" score={rs} headline={view.resumeHead} />
-        <StageCard icon={<ClipboardCheck className="w-3.5 h-3.5" />} title="Анкета" score={cs} headline={view.checklistHead} />
-        <StageCard icon={<MessageSquare className="w-3.5 h-3.5" />} title="Ситуации" score={ss} headline={view.situationsHead} />
+        <StageCard icon={<FileText className="w-4 h-4" />} title="Резюме" score={rs} headline={view.resumeHead} />
+        <StageCard icon={<ClipboardCheck className="w-4 h-4" />} title="Анкета" score={cs} headline={view.checklistHead} />
+        <StageCard icon={<MessageSquare className="w-4 h-4" />} title="Ситуации" score={ss} headline={view.situationsHead} />
       </div>
 
-      {/* Strengths / Weaknesses grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <Panel
           testId="overall-strengths"
-          icon={<Sparkles className="w-3.5 h-3.5 text-emerald-100" />}
+          icon={<Sparkles className="w-4 h-4 text-[#E7C768]" />}
           title="Сильные стороны"
-          accent="emerald"
+          goldAccent
           items={view.strengths}
           empty="ИИ не выделил явных сильных сторон."
         />
         <Panel
           testId="overall-weak"
-          icon={<AlertTriangle className="w-3.5 h-3.5 text-amber-100" />}
+          icon={<AlertTriangle className="w-4 h-4 text-white" />}
           title="Слабые стороны"
-          accent="amber"
           items={view.weak}
           empty="Слабых сторон по этапам не выявлено."
         />
       </div>
 
-      {/* Flags grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <Panel
           testId="overall-green-flags"
-          icon={<Sparkles className="w-3.5 h-3.5 text-sky-100" />}
+          icon={<Sparkles className="w-4 h-4 text-[#E7C768]" />}
           title="Green flags"
-          accent="sky"
+          goldAccent
           items={view.greenFlags}
-          empty="Ярких зелёных флагов пока нет."
+          empty="Явных положительных сигналов пока нет."
         />
         <Panel
           testId="overall-red-flags"
-          icon={<ShieldAlert className="w-3.5 h-3.5 text-rose-100" />}
+          icon={<ShieldAlert className="w-4 h-4 text-white" />}
           title="Red flags"
-          accent="rose"
           items={view.redFlags}
           empty="Красных флагов не обнаружено."
         />

@@ -61,4 +61,41 @@ describe("EmployerTrainingSummaryReport — legacy shapes", () => {
     };
     expect(() => render(<EmployerTrainingSummaryReport report={report} />)).not.toThrow();
   });
+
+  it("parses and renders a JSON-serialized string report cleanly", () => {
+    const jsonReport = JSON.stringify({
+      score: 94,
+      data_completeness: 100,
+      verdict: "Рекомендован к выходу",
+      summary: "Кандидат успешно завершил обучение.",
+      completed_stages: ["Профессия", "Продукт"],
+      missing_stages: [],
+      mastered_topics: ["Скрипт"],
+      weak_topics: [],
+    });
+    const { getByTestId, getByText } = render(<EmployerTrainingSummaryReport report={jsonReport} />);
+    expect(getByTestId("emp-training-summary")).toBeInTheDocument();
+    expect(getByText(/Кандидат успешно завершил обучение/i)).toBeInTheDocument();
+  });
+
+  it("never renders [object Object] and renders interview + training stage breakdowns cleanly", () => {
+    const brokenReport: any = {
+      score: 96,
+      data_completeness: 100,
+      verdict: "Рекомендован к выходу на работу",
+      summary: "[object Object]",
+      interview_summary: { score: 73, verdict: "успешно", summary: "Сильный разбор воронки и кейсов." },
+      stage_breakdown: [
+        { key: "resume", category: "interview", title: "Скрининг резюме", score: 30, status: "требует уточнения", summary: "Опыт 1.5 года." },
+        { key: "professional", category: "training", title: "Обучение: Профессия", score: 95, status: "пройден", summary: "Отличное знание модулей." },
+      ],
+      recommendation: "Уточнить управленческий стаж.",
+    };
+    const { container, getByText } = render(<EmployerTrainingSummaryReport report={brokenReport} />);
+    expect(container.textContent).not.toContain("[object Object]");
+    expect(getByText(/Анализ резюме и этапов собеседования/i)).toBeInTheDocument();
+    expect(getByText(/Анализ этапов обучения/i)).toBeInTheDocument();
+    expect(getByText(/Скрининг резюме/i)).toBeInTheDocument();
+    expect(getByText(/Обучение: Профессия/i)).toBeInTheDocument();
+  });
 });

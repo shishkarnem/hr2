@@ -6,6 +6,7 @@ export const teamRouter = Router();
 // Default permissions matrix
 export const DEFAULT_MEMBER_PERMISSIONS = {
   company: "view", // 'edit' | 'view'
+  contracts: "edit", // 'edit' | 'view'
   vacancies: "edit", // 'edit' | 'view'
   can_create_vacancies: true,
   crm: "edit", // 'edit' | 'view'

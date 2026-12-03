@@ -374,6 +374,48 @@ export function usePushNotifications({ role, employerId, candidateId }: UsePushO
     }
   }, [buildAuthHeaders]);
 
+  const sendTestEvent = useCallback(
+    async (params: {
+      eventKey: string;
+      channel: "bell" | "telegram" | "push";
+      projectId?: string | null;
+      vacancyCustomEnabled?: boolean;
+      responsibleIdsOverride?: string[];
+      telegramTargetsOverride?: {
+        telegram_user_ids?: string;
+        telegram_group_ids?: string;
+        telegram_channel_ids?: string;
+      };
+    }): Promise<{ ok: boolean; message: string; targets?: any[]; sent?: number; total?: number }> => {
+      try {
+        const res = await fetch("/api/notifications/test-event", {
+          method: "POST",
+          headers: buildAuthHeaders(),
+          body: JSON.stringify(params),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (params.channel === "bell" && data?.ok) {
+          window.dispatchEvent(new CustomEvent("notifications-refresh"));
+        }
+        return {
+          ok: Boolean(res.ok && data?.ok),
+          message:
+            String(data?.message || "").trim() ||
+            (res.ok && data?.ok ? "Тест выполнен" : "Не удалось выполнить тестовую отправку"),
+          targets: Array.isArray(data?.targets) ? data.targets : undefined,
+          sent: typeof data?.sent === "number" ? data.sent : undefined,
+          total: typeof data?.total === "number" ? data.total : undefined,
+        };
+      } catch (err: any) {
+        return {
+          ok: false,
+          message: err?.message || "Ошибка сети при отправке теста",
+        };
+      }
+    },
+    [buildAuthHeaders]
+  );
+
   return {
     supported,
     permission,
@@ -393,5 +435,6 @@ export function usePushNotifications({ role, employerId, candidateId }: UsePushO
     subscribePush,
     unsubscribePush,
     sendTestPush,
+    sendTestEvent,
   };
 }

@@ -171,3 +171,138 @@ export function buildClientDefaultConfig(role: NotificationOwnerRole): Notificat
     thresholds: { ...DEFAULT_NOTIFICATION_THRESHOLDS },
   };
 }
+
+export const VACANCY_EVENT_KEYS = [
+  "new_candidate",
+  "interview_stages",
+  "interview_reject",
+  "interview_success",
+  "training_progress",
+  "certificate_ready",
+  "low_vacancy_limits",
+] as const;
+
+export const VACANCY_EVENT_DESCRIPTORS: NotificationEventDescriptor[] = EMPLOYER_EVENT_DESCRIPTORS.filter(
+  (d) => (VACANCY_EVENT_KEYS as readonly string[]).includes(d.key)
+);
+
+export interface VacancyNotificationsConfig {
+  custom_enabled: boolean;
+  telegram_user_ids: string;
+  telegram_group_ids: string;
+  telegram_channel_ids: string;
+  channels: {
+    bell: boolean;
+    telegram: boolean;
+    push: boolean;
+  };
+  events: Record<string, boolean>;
+  event_channels: Record<string, EventChannelMatrix>;
+}
+
+export function normalizeVacancyNotificationsConfig(
+  raw: any,
+  profileFallback?: NotificationsConfigPayload | null
+): VacancyNotificationsConfig {
+  const baseProfile = profileFallback || buildClientDefaultConfig("employer");
+  let parsed: any = {};
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = {};
+    }
+  } else if (raw && typeof raw === "object") {
+    parsed = raw;
+  }
+
+  const customEnabled = Boolean(parsed?.custom_enabled);
+
+  // When custom_enabled is false, inherit channels and per-event matrix from the employer profile
+  if (!customEnabled) {
+    const events: Record<string, boolean> = {};
+    const event_channels: Record<string, EventChannelMatrix> = {};
+    for (const k of VACANCY_EVENT_KEYS) {
+      const mat = baseProfile.event_channels?.[k] || { bell: true, telegram: true, push: true };
+      const tg = typeof baseProfile.events?.[k] === "boolean" ? Boolean(baseProfile.events[k]) && Boolean(mat.telegram) : Boolean(mat.telegram);
+      event_channels[k] = {
+        bell: Boolean(mat.bell),
+        telegram: tg,
+        push: Boolean(mat.push),
+      };
+      events[k] = tg;
+    }
+    return {
+      custom_enabled: false,
+      telegram_user_ids: String(parsed?.telegram_user_ids ?? "").trim(),
+      telegram_group_ids: String(parsed?.telegram_group_ids ?? "").trim(),
+      telegram_channel_ids: String(parsed?.telegram_channel_ids ?? "").trim(),
+      channels: {
+        bell: Boolean(baseProfile.channels?.bell ?? true),
+        telegram: Boolean(baseProfile.channels?.telegram ?? true),
+        push: Boolean(baseProfile.channels?.push ?? true),
+      },
+      events,
+      event_channels,
+    };
+  }
+
+  const channels = {
+    bell: parsed?.channels?.bell !== undefined ? Boolean(parsed.channels.bell) : Boolean(baseProfile.channels?.bell ?? true),
+    telegram: parsed?.channels?.telegram !== undefined ? Boolean(parsed.channels.telegram) : Boolean(baseProfile.channels?.telegram ?? true),
+    push: parsed?.channels?.push !== undefined ? Boolean(parsed.channels.push) : Boolean(baseProfile.channels?.push ?? true),
+  };
+
+  const events: Record<string, boolean> = {};
+  const event_channels: Record<string, EventChannelMatrix> = {};
+
+  for (const key of VACANCY_EVENT_KEYS) {
+    const fallbackMat = baseProfile.event_channels?.[key] || { bell: true, telegram: true, push: true };
+    let incMat = parsed?.event_channels?.[key];
+    let hasLegacyEv = parsed?.events && typeof parsed.events[key] === "boolean";
+    let legacyVal = hasLegacyEv ? Boolean(parsed.events[key]) : undefined;
+
+    if ((key === "interview_reject" || key === "interview_success") && !incMat && !hasLegacyEv) {
+      if (parsed?.event_channels?.interview_passed) incMat = parsed.event_channels.interview_passed;
+      if (parsed?.events && typeof parsed.events.interview_passed === "boolean") {
+        hasLegacyEv = true;
+        legacyVal = Boolean(parsed.events.interview_passed);
+      }
+    }
+    if (key === "certificate_ready" && !incMat && !hasLegacyEv) {
+      if (parsed?.event_channels?.test_passed) incMat = parsed.event_channels.test_passed;
+      if (parsed?.events && typeof parsed.events.test_passed === "boolean") {
+        hasLegacyEv = true;
+        legacyVal = Boolean(parsed.events.test_passed);
+      }
+    }
+
+    const hasMatTg = incMat && typeof incMat.telegram === "boolean";
+    const tgVal =
+      hasLegacyEv && hasMatTg
+        ? Boolean(legacyVal) && Boolean(incMat.telegram)
+        : hasMatTg
+        ? Boolean(incMat.telegram)
+        : hasLegacyEv
+        ? Boolean(legacyVal)
+        : Boolean(fallbackMat.telegram);
+
+    event_channels[key] = {
+      bell: incMat?.bell !== undefined ? Boolean(incMat.bell) : Boolean(fallbackMat.bell),
+      telegram: tgVal,
+      push: incMat?.push !== undefined ? Boolean(incMat.push) : Boolean(fallbackMat.push),
+    };
+    events[key] = tgVal;
+  }
+
+  return {
+    custom_enabled: true,
+    telegram_user_ids: String(parsed?.telegram_user_ids ?? "").trim(),
+    telegram_group_ids: String(parsed?.telegram_group_ids ?? "").trim(),
+    telegram_channel_ids: String(parsed?.telegram_channel_ids ?? "").trim(),
+    channels,
+    events,
+    event_channels,
+  };
+}
+

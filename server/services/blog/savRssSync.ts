@@ -314,7 +314,13 @@ export async function syncSavRssFeed(options?: {
         sourceUrl,
       };
     } catch (err: any) {
-      console.warn("[SAV RSS Sync] Error:", err?.message || err);
+      const msg = err?.message || "RSS sync failed";
+      const isUpstreamOutage = typeof msg === "string" && msg.startsWith("All SAV RSS sources failed:");
+      if (isUpstreamOutage) {
+        console.info("[SAV RSS Sync] Внешние RSS-источники временно недоступны; используются сохранённые статьи в БД.");
+      } else {
+        console.info("[SAV RSS Sync] Синхронизация пропущена:", msg);
+      }
       return {
         ok: false,
         added: 0,
@@ -323,7 +329,7 @@ export async function syncSavRssFeed(options?: {
         totalParsed: 0,
         sourceDomain: null,
         sourceUrl: null,
-        error: err?.message || "RSS sync failed",
+        error: msg,
       };
     } finally {
       inFlightSyncPromise = null;
@@ -338,15 +344,11 @@ export function initSavRssScheduler(): void {
   schedulerStarted = true;
 
   setTimeout(() => {
-    syncSavRssFeed({ limit: 100 }).catch((err) => {
-      console.warn("[SAV RSS Scheduler] Initial sync warning:", err?.message || err);
-    });
+    syncSavRssFeed({ limit: 100 }).catch(() => {});
   }, INITIAL_DELAY_MS);
 
   setInterval(() => {
-    syncSavRssFeed({ limit: 100 }).catch((err) => {
-      console.warn("[SAV RSS Scheduler] Periodic sync warning:", err?.message || err);
-    });
+    syncSavRssFeed({ limit: 100 }).catch(() => {});
   }, SYNC_INTERVAL_MS);
 
   console.log("[SAV RSS Scheduler] Initialized (initial run in 10s, interval every 10 minutes)");

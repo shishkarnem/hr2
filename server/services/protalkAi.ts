@@ -209,7 +209,8 @@ export async function callProTalkLLM(
     | "demo_resume"
     | "demo_checklist"
     | "demo_situations"
-    | "demo_review",
+    | "demo_review"
+    | "training_review",
   messages: Array<{ role: string; content: string }>,
   tempCandidateId?: string,
   tempEmployerId?: string,
@@ -236,6 +237,7 @@ export async function callProTalkLLM(
     demo_checklist: "demo_checklist_evaluation",
     demo_situations: "demo_situations_evaluation",
     demo_review: "review_moderation",
+    training_review: "training_summary_evaluation",
     other: "landing_theme_generation",
   };
 
@@ -339,6 +341,7 @@ export async function callProTalkLLM(
     demo_checklist: "RRchecklist",
     demo_situations: "RRsituations",
     demo_review: "RRfeed",
+    training_review: "RRreview",
     other: "RRstyle",
   };
 

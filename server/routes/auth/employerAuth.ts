@@ -72,32 +72,32 @@ employerAuthRouter.post(["/employer/register", "/auth/employer/register"], async
 
     try {
       await db.run(
-        `INSERT INTO employers (id, public_id, user_id, name, email, contact_email, company_name, balance, limits_json, phone, registered_via, referrer_id, password_hash)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO employers (id, public_id, user_id, name, email, contact_email, company_name, balance, limits_json, phone, registered_via, referrer_id, password_hash, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
         [newEmp.id, newEmp.public_id, newEmp.user_id, newEmp.name, newEmp.email, newEmp.contact_email, newEmp.company_name, newEmp.balance, newEmp.limits_json, newEmp.phone, newEmp.registered_via, newEmp.referrer_id, password || ""]
       );
     } catch {
       await db.run(
-        `INSERT INTO employers (id, public_id, user_id, name, email, company_name, balance, limits_json, phone, registered_via, referrer_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO employers (id, public_id, user_id, name, email, company_name, balance, limits_json, phone, registered_via, referrer_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
         [newEmp.id, newEmp.public_id, newEmp.user_id, newEmp.name, newEmp.email, newEmp.company_name, newEmp.balance, newEmp.limits_json, newEmp.phone, newEmp.registered_via, newEmp.referrer_id]
       );
     }
 
     const walletId = genId("wall");
     await db.run(
-      `INSERT INTO wallets (id, employer_id, units_balance) VALUES (?, ?, ?)
+      `INSERT INTO wallets (id, employer_id, units_balance, created_at, updated_at) VALUES (?, ?, ?, NOW(), NOW())
        ON CONFLICT (employer_id) DO UPDATE SET units_balance = EXCLUDED.units_balance, updated_at = NOW()`,
       [walletId, newEmp.id, newEmp.balance]
     );
 
     await db.run(
-      `INSERT INTO payment_history (id, employer_id, amount_rr, type, note) VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO payment_history (id, employer_id, amount_rr, type, note, created_at) VALUES (?, ?, ?, ?, ?, NOW())`,
       [genId("tx"), newEmp.id, 1000, "bonus", "Приветственный бонус при регистрации работодателя (+1000 RR)"]
     );
     await db.run(
-      `INSERT INTO transactions (id, wallet_id, amount_rr, type, type_balance, description, note, ref_table, ref_id)
-       VALUES (?, ?, ?, 'start', 'start', ?, ?, ?, ?)`,
+      `INSERT INTO transactions (id, wallet_id, amount_rr, type, type_balance, description, note, ref_table, ref_id, created_at)
+       VALUES (?, ?, ?, 'start', 'start', ?, ?, ?, ?, NOW())`,
       [genId("tx"), walletId, 1000, "Приветственный бонус при регистрации", "Приветственный бонус при регистрации", "employers", newEmp.id]
     );
     await recalculateEmployerBalances(db, newEmp.id);
@@ -110,13 +110,13 @@ employerAuthRouter.post(["/employer/register", "/auth/employer/register"], async
         referrerObj.id,
       ]);
       await db.run(
-        "INSERT INTO payment_history (id, employer_id, amount_rr, type, note) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO payment_history (id, employer_id, amount_rr, type, note, created_at) VALUES (?, ?, ?, ?, ?, NOW())",
         [genId("tx"), referrerObj.id, refBonusAmount, "referral", `Реферальный бонус: за приглашение работодателя ${emailNorm}`]
       );
       const refWallet = await db.get("SELECT id FROM wallets WHERE employer_id = ?", [referrerObj.id]);
       if (refWallet?.id) {
         await db.run(
-          "INSERT INTO transactions (id, wallet_id, amount_rr, type, type_balance, description, note, ref_table, ref_id) VALUES (?, ?, ?, 'referral', 'referral', ?, ?, ?, ?)",
+          "INSERT INTO transactions (id, wallet_id, amount_rr, type, type_balance, description, note, ref_table, ref_id, created_at) VALUES (?, ?, ?, 'referral', 'referral', ?, ?, ?, ?, NOW())",
           [
             genId("tx"),
             refWallet.id,
@@ -130,11 +130,11 @@ employerAuthRouter.post(["/employer/register", "/auth/employer/register"], async
       }
       await recalculateEmployerBalances(db, referrerObj.id);
       await db.run(
-        "INSERT INTO referrals_emp (id, referrer_employer_id, referred_employer_id, bonus_units) VALUES (?, ?, ?, ?)",
+        "INSERT INTO referrals_emp (id, referrer_employer_id, referred_employer_id, bonus_units, created_at) VALUES (?, ?, ?, ?, NOW())",
         [genId("ref"), referrerObj.id, newEmp.id, refBonusAmount]
       );
       await db.run(
-        "INSERT INTO payment_history (id, employer_id, amount_rr, type, note) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO payment_history (id, employer_id, amount_rr, type, note, created_at) VALUES (?, ?, ?, ?, ?, NOW())",
         [genId("tx"), newEmp.id, 0, "bonus", `Регистрация по реферальной ссылке от ${referrerObj.name || referrerObj.email}`]
       );
     }
@@ -599,7 +599,7 @@ employerAuthRouter.post(["/employer/reset-password", "/auth/employer/reset-passw
       const userId = genId("user");
       try {
         await db.run(
-          `INSERT INTO employers (id, public_id, user_id, name, email, contact_email, company_name, balance, limits_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO employers (id, public_id, user_id, name, email, contact_email, company_name, balance, limits_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
           [empId, pubId, userId, emailNorm.split("@")[0], emailNorm, emailNorm, "Компания", 500, JSON.stringify({ interviews: 50, trainings: 50, landings: 5 })]
         );
         emp = await db.get("SELECT * FROM employers WHERE id = ?", [empId]);
@@ -656,7 +656,7 @@ employerAuthRouter.post(["/employer/update-password", "/auth/employer/update-pas
       const empId = `emp-${pubId}`;
       const userId = genId("user");
       await db.run(
-        `INSERT INTO employers (id, public_id, user_id, name, email, contact_email, company_name, balance, limits_json, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO employers (id, public_id, user_id, name, email, contact_email, company_name, balance, limits_json, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
         [empId, pubId, userId, targetEmail.split("@")[0], targetEmail, targetEmail, "Компания", 500, JSON.stringify({ interviews: 50, trainings: 50, landings: 5 }), password]
       );
       emp = await db.get("SELECT * FROM employers WHERE id = ?", [empId]);
@@ -882,13 +882,13 @@ employerAuthRouter.post(["/signup-bootstrap", "/auth/signup-bootstrap"], async (
               referrerObj.id,
             ]);
             await db.run(
-              "INSERT INTO payment_history (id, employer_id, amount_rr, type, note) VALUES (?, ?, ?, ?, ?)",
+              "INSERT INTO payment_history (id, employer_id, amount_rr, type, note, created_at) VALUES (?, ?, ?, ?, ?, NOW())",
               [genId("tx"), referrerObj.id, refBonusAmount, "referral", `Реферальный бонус: за приглашение работодателя ${emailNorm}`]
             );
             const refWallet = await db.get("SELECT id FROM wallets WHERE employer_id = ?", [referrerObj.id]);
             if (refWallet?.id) {
               await db.run(
-                "INSERT INTO transactions (id, wallet_id, amount_rr, type, type_balance, description, note, ref_table, ref_id) VALUES (?, ?, ?, 'referral', 'referral', ?, ?, ?, ?)",
+                "INSERT INTO transactions (id, wallet_id, amount_rr, type, type_balance, description, note, ref_table, ref_id, created_at) VALUES (?, ?, ?, 'referral', 'referral', ?, ?, ?, ?, NOW())",
                 [
                   genId("tx"),
                   refWallet.id,
@@ -902,7 +902,7 @@ employerAuthRouter.post(["/signup-bootstrap", "/auth/signup-bootstrap"], async (
             }
             await recalculateEmployerBalances(db, referrerObj.id);
             await db.run(
-              "INSERT INTO referrals_emp (id, referrer_employer_id, referrer_public_id, referred_employer_id, referred_public_id, bonus_units) VALUES (?, ?, ?, ?, ?, ?)",
+              "INSERT INTO referrals_emp (id, referrer_employer_id, referrer_public_id, referred_employer_id, referred_public_id, bonus_units, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())",
               [
                 genId("ref"),
                 referrerObj.id,

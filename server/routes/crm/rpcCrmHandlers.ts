@@ -548,7 +548,10 @@ export async function handleCandidateFullDetailsRpc(db: PgDBWrapper, body: any, 
     rawInterviews,
     rawInterviewBlocks,
   ] = await Promise.all([
-    db.get("SELECT * FROM candidate_scores WHERE candidate_id = ? OR candidate_id = ? LIMIT 1", [cand.id, String(cand.public_id || "")]),
+    db.get(
+      "SELECT * FROM candidate_scores WHERE candidate_id = ? OR candidate_id = ? ORDER BY (training_summary_generated_at IS NOT NULL) DESC, updated_at DESC NULLS LAST LIMIT 1",
+      [cand.id, String(cand.public_id || "")]
+    ),
     db.all("SELECT * FROM candidate_stage_progress WHERE candidate_id = ? OR candidate_id = ? ORDER BY updated_at DESC", [cand.id, String(cand.public_id || "")]),
     db.all("SELECT * FROM candidate_training_attempts WHERE candidate_id = ? OR candidate_id = ? ORDER BY attempt_no DESC, created_at DESC", [cand.id, String(cand.public_id || "")]),
     db.get("SELECT * FROM candidate_checklist_answers_v2 WHERE candidate_id = ? OR candidate_id = ? LIMIT 1", [cand.id, String(cand.public_id || "")]),
@@ -643,12 +646,18 @@ export async function handleCandidateFullDetailsRpc(db: PgDBWrapper, body: any, 
     employer_overall_feedback: tryJson(scoreRow.employer_overall_feedback) || tryJson(cand.ai_overall_summary),
     training_employer_feedback: tryJson(scoreRow.training_employer_feedback),
     training_candidate_feedback: tryJson(scoreRow.training_candidate_feedback),
+    training_summary_score:
+      scoreRow.training_summary_score != null ? Number(scoreRow.training_summary_score) : null,
+    training_summary_generated_at: scoreRow.training_summary_generated_at || null,
+    training_summary_source_hash: scoreRow.training_summary_source_hash || null,
   };
 
   const trainingSummaryObj = {
     training_summary_score: scoreRow.training_summary_score != null ? Number(scoreRow.training_summary_score) : null,
     training_summary_generated_at: scoreRow.training_summary_generated_at || null,
+    training_summary_source_hash: scoreRow.training_summary_source_hash || null,
     training_employer_feedback: tryJson(scoreRow.training_employer_feedback) || null,
+    training_candidate_feedback: tryJson(scoreRow.training_candidate_feedback) || null,
   };
 
   const cleanProj = proj
@@ -722,7 +731,7 @@ export async function handleCandidateStageAndDecisionRpc(db: PgDBWrapper, method
     if (!cand) return res.json({ ok: false, error: "not_found" });
 
     const scoreRow = await db.get(
-      "SELECT * FROM candidate_scores WHERE candidate_id = ? OR candidate_id = ? LIMIT 1",
+      "SELECT * FROM candidate_scores WHERE candidate_id = ? OR candidate_id = ? ORDER BY (training_summary_generated_at IS NOT NULL) DESC, updated_at DESC NULLS LAST LIMIT 1",
       [cand.id, String(cand.public_id || "")]
     );
 

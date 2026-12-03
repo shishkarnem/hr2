@@ -307,6 +307,15 @@ adminRpcRouter.post(
       }
 
       const txId = `tx-lim-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+      const rawNoteStr = String(_note || "").trim();
+      const isGenericNote =
+        !rawNoteStr ||
+        rawNoteStr === "Корректировка администратором" ||
+        rawNoteStr === "Корректировка лимита администратором";
+      const descStr = `Изменение лимита «${label}»: ${curVal} → ${valNum} (${delta >= 0 ? "+" : ""}${delta} шт.)`;
+      const txNote = isGenericNote
+        ? descStr
+        : `«${label}» (${delta >= 0 ? "+" : ""}${delta} шт.): ${rawNoteStr}`;
       await dbInstance.run(
         `INSERT INTO transactions (id, wallet_id, amount_rr, amount_limits, type_limits, type, type_balance, description, note, ref_table, ref_id, created_at)
          VALUES (?, ?, 0, ?, ?, 'limit_adjustment', 'limits', ?, ?, 'employers', ?, NOW())`,
@@ -315,8 +324,8 @@ adminRpcRouter.post(
           wallet.id,
           delta,
           _field,
-          `Изменение лимита (${label}): ${curVal} → ${valNum} (${delta >= 0 ? "+" : ""}${delta})`,
-          _note || "Корректировка лимита администратором",
+          descStr,
+          txNote,
           emp.id,
         ]
       );
@@ -391,6 +400,15 @@ adminRpcRouter.post(
           const delta = valNum - curVal;
           const label = LIMIT_FIELD_LABELS[f] || f;
           const txId = `tx-lim-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+          const rawNoteStr = String(_note || "").trim();
+          const isGenericNote =
+            !rawNoteStr ||
+            rawNoteStr === "Корректировка администратором" ||
+            rawNoteStr === "Пакетная корректировка лимитов администратором";
+          const descStr = `Изменение лимита «${label}»: ${curVal} → ${valNum} (${delta >= 0 ? "+" : ""}${delta} шт.)`;
+          const txNote = isGenericNote
+            ? descStr
+            : `«${label}» (${delta >= 0 ? "+" : ""}${delta} шт.): ${rawNoteStr}`;
           await dbInstance.run(
             `INSERT INTO transactions (id, wallet_id, amount_rr, amount_limits, type_limits, type, type_balance, description, note, ref_table, ref_id, created_at)
              VALUES (?, ?, 0, ?, ?, 'limit_adjustment', 'limits', ?, ?, 'employers', ?, NOW())`,
@@ -399,8 +417,8 @@ adminRpcRouter.post(
               wallet.id,
               delta,
               f,
-              `Изменение лимита (${label}): ${curVal} → ${valNum} (${delta >= 0 ? "+" : ""}${delta})`,
-              _note || "Пакетная корректировка лимитов администратором",
+              descStr,
+              txNote,
               emp.id,
             ]
           );

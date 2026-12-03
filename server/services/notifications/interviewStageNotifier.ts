@@ -1,4 +1,6 @@
 import type { PgDBWrapper } from "../../db";
+import { buildEmployerCrmUrl } from "../telegram";
+import { rememberCandidateOriginDomain } from "../telegramRich/core/landingLinks";
 
 export type InterviewStageTitle = "Скрининг резюме" | "Чек-лист" | "Ситуации";
 
@@ -22,25 +24,46 @@ export async function notifyEmployerInterviewStage(
     candidate: any;
     stageName: InterviewStageTitle;
     score: number;
+    originDomain?: string | null;
   }
 ) {
   try {
-    const { projectId, projRow, candidate, stageName, score } = params;
+    const { projectId, projRow, candidate, stageName, score, originDomain } = params;
     const effPid = String(projRow?.id || projectId || candidate?.project_id || "").trim();
     const resolvedProj =
       projRow ||
       (effPid
         ? await db.get(
-            `SELECT id, public_id, employer_id, responsible_employer_id, responsible_employer_ids, company_id, role_name
+            `SELECT id, public_id, slug, employer_id, responsible_employer_id, responsible_employer_ids, company_id, role_name, interview_pass_score, notifications_config
              FROM projects WHERE id = ? OR CAST(public_id AS TEXT) = ? LIMIT 1`,
             [effPid, effPid]
           )
         : null);
 
-    const candPub = String(candidate?.public_id || candidate?.id || "");
-    const candName = String(candidate?.full_name || candidate?.email || `Кандидат #${candPub}`);
-    const roleName = String(resolvedProj?.role_name || candidate?.role_name || "Вакансия");
+    if (originDomain) {
+      await rememberCandidateOriginDomain(db, candidate?.id || candidate?.public_id || candidate, originDomain);
+    }
+
+    const {
+      loadCandidateRichSnapshot,
+      buildInterviewStageRichPayload,
+      buildInterviewStageBellMeta,
+      sendVacancyTelegramRichNotification,
+    } = await import("../telegramRich");
+
+    const snap = await loadCandidateRichSnapshot(db, {
+      candidateOrId: candidate,
+      projectId: resolvedProj?.id || effPid,
+      projRow: resolvedProj,
+      includeAvatar: false,
+      includeResumeMedia: stageName === "Скрининг резюме",
+      includeAudioMedia: false,
+      originDomain,
+    });
+
     const roundedScore = Math.round(Number(score) || 0);
+    const previewLink = buildEmployerCrmUrl(null, snap.candPub, snap.originDomain);
+    const bellMeta = buildInterviewStageBellMeta(snap, stageName, roundedScore, previewLink);
 
     const { dispatchVacancyBellAndPushToResponsibles } = await import("./vacancyResponsiblesResolver");
     const { primaryLink } = await dispatchVacancyBellAndPushToResponsibles(db, {
@@ -49,27 +72,26 @@ export async function notifyEmployerInterviewStage(
       fallbackEmpId: candidate?.employer_id || null,
       eventKey: "interview_stages",
       kind: "interview_stage",
-      title: `${stageName}: ${candName} (${roundedScore}/100)`,
-      body: `Вакансия «${roleName}». Этап «${stageName}» оценён на ${roundedScore} из 100 баллов.`,
-      linkBuilder: (pub) => `/emp${pub}/crm?candidate=${encodeURIComponent(candPub)}`,
-      meta: {
-        candidate_id: candPub,
-        project_id: resolvedProj?.id || effPid,
-        stage_name: stageName,
-        score: roundedScore,
-      },
+      title: `${stageName}: ${snap.fullName} (${roundedScore}/100)`,
+      body: `Компания «${snap.links.companyName}», вакансия «${snap.links.vacancyName}». Этап «${stageName}» оценён на ${roundedScore} из 100 баллов.`,
+      linkBuilder: (pub) => buildEmployerCrmUrl(pub, snap.candPub, snap.originDomain),
+      meta: bellMeta,
+      pushImage: null,
     });
 
     if (resolvedProj?.id || effPid) {
-      const { sendVacancyTelegramNotification } = await import("../telegram");
-      await sendVacancyTelegramNotification(
+      await sendVacancyTelegramRichNotification(
         db,
         String(resolvedProj?.id || effPid),
-        `📝 <b>Этап интервью: ${stageName}</b>\n👤 ${candName}\n💼 Вакансия: ${roleName}\n📊 Оценка этапа: <b>${roundedScore}/100</b>`,
+        (primaryEmpPub) => {
+          const crmUrl = primaryEmpPub
+            ? buildEmployerCrmUrl(primaryEmpPub, snap.candPub, snap.originDomain)
+            : primaryLink;
+          return buildInterviewStageRichPayload(snap, stageName, roundedScore, crmUrl);
+        },
         {
           eventKey: "interview_stages",
-          dedupKey: `stage_${candPub}_${stageName}_${roundedScore}`,
-          button: { text: "🎯 Открыть кандидата в CRM", url: primaryLink },
+          dedupKey: `stage_${snap.candPub}_${stageName}_${roundedScore}`,
         }
       );
     }
@@ -87,26 +109,47 @@ export async function notifyEmployerInterviewResult(
     overallScore: number;
     passScore: number;
     passed: boolean;
+    originDomain?: string | null;
   }
 ) {
   try {
-    const { projectId, projRow, candidate, overallScore, passScore, passed } = params;
+    const { projectId, projRow, candidate, overallScore, passScore, passed, originDomain } = params;
     const effPid = String(projRow?.id || projectId || candidate?.project_id || "").trim();
     const resolvedProj =
       projRow ||
       (effPid
         ? await db.get(
-            `SELECT id, public_id, employer_id, responsible_employer_id, responsible_employer_ids, company_id, role_name
+            `SELECT id, public_id, slug, employer_id, responsible_employer_id, responsible_employer_ids, company_id, role_name, interview_pass_score, notifications_config
              FROM projects WHERE id = ? OR CAST(public_id AS TEXT) = ? LIMIT 1`,
             [effPid, effPid]
           )
         : null);
 
-    const candPub = String(candidate?.public_id || candidate?.id || "");
-    const candName = String(candidate?.full_name || candidate?.email || `Кандидат #${candPub}`);
-    const roleName = String(resolvedProj?.role_name || candidate?.role_name || "Вакансия");
+    if (originDomain) {
+      await rememberCandidateOriginDomain(db, candidate?.id || candidate?.public_id || candidate, originDomain);
+    }
+
+    const {
+      loadCandidateRichSnapshot,
+      buildInterviewResultRichPayload,
+      buildInterviewResultBellMeta,
+      sendVacancyTelegramRichNotification,
+    } = await import("../telegramRich");
+
+    const snap = await loadCandidateRichSnapshot(db, {
+      candidateOrId: candidate,
+      projectId: resolvedProj?.id || effPid,
+      projRow: resolvedProj,
+      includeAvatar: Boolean(passed),
+      includeResumeMedia: true,
+      includeAudioMedia: true,
+      originDomain,
+    });
+
     const roundedOverall = Math.round(Number(overallScore) || 0);
     const eventKey = passed ? "interview_success" : "interview_reject";
+    const previewLink = buildEmployerCrmUrl(null, snap.candPub, snap.originDomain);
+    const bellMeta = buildInterviewResultBellMeta(snap, passed, roundedOverall, passScore, previewLink);
 
     const { dispatchVacancyBellAndPushToResponsibles } = await import("./vacancyResponsiblesResolver");
     const { primaryLink } = await dispatchVacancyBellAndPushToResponsibles(db, {
@@ -116,33 +159,29 @@ export async function notifyEmployerInterviewResult(
       eventKey,
       kind: eventKey,
       title: passed
-        ? `Интервью Успех: ${candName} (${roundedOverall}/100)`
-        : `Интервью Отказ: ${candName} (${roundedOverall}/100)`,
-      body: `Вакансия «${roleName}». Итог трёх этапов: ${roundedOverall} из 100 (проходной: ${passScore}). Статус: ${
+        ? `Интервью Успех: ${snap.fullName} (${roundedOverall}/100)`
+        : `Интервью Отказ: ${snap.fullName} (${roundedOverall}/100)`,
+      body: `Компания «${snap.links.companyName}», вакансия «${snap.links.vacancyName}». Итог трёх этапов: ${roundedOverall} из 100 (проходной: ${passScore}). Статус: ${
         passed ? "Рекомендован к обучению" : "Ниже проходного порога"
       }.`,
-      linkBuilder: (pub) => `/emp${pub}/crm?candidate=${encodeURIComponent(candPub)}`,
-      meta: {
-        candidate_id: candPub,
-        project_id: resolvedProj?.id || effPid,
-        overall_score: roundedOverall,
-        pass_score: passScore,
-        passed,
-      },
+      linkBuilder: (pub) => buildEmployerCrmUrl(pub, snap.candPub, snap.originDomain),
+      meta: bellMeta,
+      pushImage: passed ? snap.avatarPublicUrl || null : null,
     });
 
     if (resolvedProj?.id || effPid) {
-      const { sendVacancyTelegramNotification } = await import("../telegram");
-      const headerEmoji = passed ? "🏆" : "📋";
-      const statusText = passed ? "Успех — допущен к обучению" : "Отказ — ниже проходного балла";
-      await sendVacancyTelegramNotification(
+      await sendVacancyTelegramRichNotification(
         db,
         String(resolvedProj?.id || effPid),
-        `${headerEmoji} <b>${passed ? "Интервью Успех" : "Интервью Отказ"}</b>\n👤 ${candName}\n💼 Вакансия: ${roleName}\n📊 Итог трёх этапов: <b>${roundedOverall}/100</b> (порог: ${passScore})\n📌 Статус: ${statusText}`,
+        (primaryEmpPub) => {
+          const crmUrl = primaryEmpPub
+            ? buildEmployerCrmUrl(primaryEmpPub, snap.candPub, snap.originDomain)
+            : primaryLink;
+          return buildInterviewResultRichPayload(snap, passed, roundedOverall, passScore, crmUrl);
+        },
         {
           eventKey,
-          dedupKey: `result_${candPub}_${eventKey}_${roundedOverall}`,
-          button: { text: "🎯 Открыть результаты в CRM", url: primaryLink },
+          dedupKey: `result_${snap.candPub}_${eventKey}_${roundedOverall}`,
         }
       );
     }
