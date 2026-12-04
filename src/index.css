@@ -978,6 +978,15 @@ body {
   color: #78350f;
 }
 
+.contract-missing-media {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px dashed #9ca3af;
+  color: #6b7280;
+  font-size: 0.85em;
+  border-radius: 4px;
+}
+
 .contract-a4-paper .contract-page-break,
 .contract-a4-stack .contract-page-break {
   display: flex;

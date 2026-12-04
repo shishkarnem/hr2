@@ -92,7 +92,10 @@ function extractTableMeta(tblXml: string): DocxTableMeta {
   const rowsXml = Array.from(tblXml.matchAll(/<w:tr\b[\s\S]*?<\/w:tr>/g)).map((m) => m[0]);
   let hasExplicitHeaderRow = false;
 
-  const rows = rowsXml.map((trXml, rIdx) => {
+  const rows: Array<{ cells: DocxCellMeta[] }> = [];
+  const vMergeOccupied: boolean[] = [];
+
+  rowsXml.forEach((trXml, rIdx) => {
     if (rIdx === 0) {
       const trPr = trXml.match(/<w:trPr>[\s\S]*?<\/w:trPr>/)?.[0] || "";
       if (/<w:tblHeader(?:\s+w:val="(?:1|true|on)")?\s*\/>/i.test(trPr)) {
@@ -100,10 +103,29 @@ function extractTableMeta(tblXml: string): DocxTableMeta {
       }
     }
     const tcs = Array.from(trXml.matchAll(/<w:tc\b[\s\S]*?<\/w:tc>/g)).map((m) => m[0]);
-    const cells: DocxCellMeta[] = tcs.map((tcXml) => {
+    const cells: DocxCellMeta[] = [];
+    let colCursor = 0;
+
+    for (const tcXml of tcs) {
       const tcPr = tcXml.match(/<w:tcPr>[\s\S]*?<\/w:tcPr>/)?.[0] || "";
       const spanMatch = tcPr.match(/<w:gridSpan\b[^>]*w:val="(\d+)"/);
       const colspan = spanMatch ? Math.max(1, Number(spanMatch[1])) : 1;
+
+      const hasVMerge = /<w:vMerge\b/i.test(tcPr);
+      const isVMergeRestart = /<w:vMerge\b[^>]*w:val="restart"/i.test(tcPr);
+
+      if (hasVMerge && !isVMergeRestart && vMergeOccupied[colCursor]) {
+        // Continuation cell is omitted by Mammoth in generated HTML <tr>
+        colCursor += colspan;
+        continue;
+      }
+
+      if (isVMergeRestart) {
+        for (let k = 0; k < colspan; k++) vMergeOccupied[colCursor + k] = true;
+      } else {
+        for (let k = 0; k < colspan; k++) vMergeOccupied[colCursor + k] = false;
+      }
+      colCursor += colspan;
 
       const fillMatch = tcPr.match(/<w:shd\b[^>]*w:fill="([0-9A-Fa-f]{6})"/);
       const fillHex = fillMatch ? `#${fillMatch[1]}` : undefined;
@@ -132,9 +154,9 @@ function extractTableMeta(tblXml: string): DocxTableMeta {
           ? "justify"
           : undefined;
 
-      return { colspan, backgroundColor, verticalAlign, textAlign };
-    });
-    return { cells };
+      cells.push({ colspan, backgroundColor, verticalAlign, textAlign });
+    }
+    rows.push({ cells });
   });
 
   return { borderless, hasExplicitHeaderRow, colWidthsPx, rows };
@@ -510,6 +532,25 @@ function enrichSingleTableHtml(tableHtml: string, meta?: DocxTableMeta): string 
   const hasRealHeader = Boolean(meta?.hasExplicitHeaderRow);
   const trMatches = Array.from(out.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi));
   if (trMatches.length > 0) {
+    // Fallback column widths when DOCX tblGrid is missing
+    let colWidthsPx = meta?.colWidthsPx && meta.colWidthsPx.length > 0 ? meta.colWidthsPx : [];
+    if (colWidthsPx.length === 0) {
+      let maxCols = 0;
+      for (const rm of trMatches) {
+        let count = 0;
+        for (const cm of rm[0].matchAll(/<(?:td|th)\b([^>]*)>/gi)) {
+          const cs = cm[1].match(/colspan=["'](\d+)["']/i);
+          count += cs ? Math.max(1, Number(cs[1])) : 1;
+        }
+        if (count > maxCols) maxCols = count;
+      }
+      if (maxCols > 0) {
+        const each = Math.max(48, Math.round(A4_CONTENT_WIDTH_PX / maxCols));
+        colWidthsPx = Array.from({ length: maxCols }, () => each);
+      }
+    }
+
+    const rowspanRemaining: number[] = [];
     const newRows = trMatches.map((m, rIdx) => {
       let tr = m[0];
       const useTh = hasRealHeader && rIdx === 0;
@@ -521,19 +562,29 @@ function enrichSingleTableHtml(tableHtml: string, meta?: DocxTableMeta): string 
       let cellIdx = 0;
       let gridColCursor = 0;
       tr = tr.replace(/<(td|th)(\b[^>]*)>([\s\S]*?)<\/\1>/gi, (_cm, tag: string, attrs: string, inner: string) => {
+        while ((rowspanRemaining[gridColCursor] || 0) > 0) {
+          gridColCursor += 1;
+        }
         const cMeta = rowMeta?.cells?.[cellIdx++];
         const colspanMatch = attrs.match(/colspan=["'](\d+)["']/i);
-        const colspan = colspanMatch ? Number(colspanMatch[1]) : cMeta?.colspan || 1;
+        const colspan = colspanMatch ? Math.max(1, Number(colspanMatch[1])) : cMeta?.colspan || 1;
+        const rowspanMatch = attrs.match(/rowspan=["'](\d+)["']/i);
+        const rowspan = rowspanMatch ? Math.max(1, Number(rowspanMatch[1])) : 1;
 
         let colwidthAttr = "";
-        if (meta?.colWidthsPx && meta.colWidthsPx.length > 0) {
+        if (colWidthsPx.length > 0) {
           const widths: number[] = [];
           for (let k = 0; k < colspan; k++) {
-            const w = meta.colWidthsPx[gridColCursor + k];
+            const w = colWidthsPx[gridColCursor + k];
             if (w) widths.push(w);
           }
           if (widths.length > 0) {
             colwidthAttr = ` colwidth="${widths.join(",")}"`;
+          }
+        }
+        if (rowspan > 1) {
+          for (let k = 0; k < colspan; k++) {
+            rowspanRemaining[gridColCursor + k] = Math.max(rowspanRemaining[gridColCursor + k] || 0, rowspan);
           }
         }
         gridColCursor += colspan;
@@ -543,8 +594,8 @@ function enrichSingleTableHtml(tableHtml: string, meta?: DocxTableMeta): string 
         if (cMeta?.verticalAlign) styles.push(`vertical-align: ${cMeta.verticalAlign}`);
         if (cMeta?.textAlign) styles.push(`text-align: ${cMeta.textAlign}`);
 
-        let nextAttrs = attrs;
-        if (colwidthAttr && !/colwidth=/i.test(nextAttrs)) {
+        let nextAttrs = attrs.replace(/\s+colwidth=["'][^"']*["']/gi, "");
+        if (colwidthAttr) {
           nextAttrs += colwidthAttr;
         }
         if (styles.length > 0) {
@@ -560,12 +611,16 @@ function enrichSingleTableHtml(tableHtml: string, meta?: DocxTableMeta): string 
         const safeInner = inner.trim() ? inner : "<p></p>";
         return `<${tag}${nextAttrs}>${safeInner}</${tag}>`;
       });
+
+      for (let i = 0; i < rowspanRemaining.length; i++) {
+        if (rowspanRemaining[i] > 0) rowspanRemaining[i] -= 1;
+      }
       return tr;
     });
 
     const colgroup =
-      meta?.colWidthsPx && meta.colWidthsPx.length > 0
-        ? `<colgroup>${meta.colWidthsPx.map((w) => `<col width="${w}" style="width: ${w}px;" />`).join("")}</colgroup>`
+      colWidthsPx.length > 0
+        ? `<colgroup>${colWidthsPx.map((w) => `<col width="${w}" style="width: ${w}px;" />`).join("")}</colgroup>`
         : "";
 
     const bodyHtml =
@@ -580,6 +635,32 @@ function enrichSingleTableHtml(tableHtml: string, meta?: DocxTableMeta): string 
     out = `<table${tableOpenAttrs}>${colgroup}${bodyHtml}</table>`;
   }
 
+  return out;
+}
+
+export function normalizeSplitMacroTokensInHtml(html: string): string {
+  let out = String(html || "");
+  // 1. Merge split inline formatting tags inside {{ ... }} (e.g. {{<strong>company.inn</strong>}})
+  out = out.replace(/\{\{((?:(?!\}\})[\s\S]){1,140})\}\}/g, (full, inner: string) => {
+    const plain = inner.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+    if (/^[a-z0-9_.]+$/i.test(plain)) {
+      return `{{${plain}}}`;
+    }
+    return full;
+  });
+  // 2. Merge split inline tags right around braces: <strong>{{</strong>company.inn}} or {{company.<span>inn}}</span>
+  out = out.replace(
+    /\{\{\s*(?:<\/?(?:strong|b|em|i|u|span)\b[^>]*>\s*)*([a-z0-9_.]+)(?:\s*<\/?(?:strong|b|em|i|u|span)\b[^>]*>)*\s*\}\}/gi,
+    "{{$1}}"
+  );
+  // 3. Merge split inline tags inside ### ... ### placeholders
+  out = out.replace(/###((?:(?!###)[\s\S]){1,80})###/g, (full, inner: string) => {
+    const plain = inner.replace(/<[^>]+>/g, "").replace(/\s+/g, "").trim();
+    if (/^[a-z0-9_]+$/i.test(plain)) {
+      return `###${plain}###`;
+    }
+    return full;
+  });
   return out;
 }
 
@@ -646,14 +727,17 @@ export function postProcessMammothHtml(
   // 3. Split multi-line <br><br> blocks inside headings & paragraphs
   html = splitGiantBrBlocks(html);
 
-  // 4. Enrich every <table> with DOCX column widths, borders, cell shading & clean tbody/td tags
+  // 4. Normalize split inline tags inside {{...}} or ###...### before macro conversion
+  html = normalizeSplitMacroTokensInHtml(html);
+
+  // 5. Enrich every <table> with DOCX column widths, borders, cell shading & clean tbody/td tags
   let tblCursor = 0;
   html = html.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, (tblHtml) => {
     const meta = tableMetas[tblCursor++];
     return enrichSingleTableHtml(tblHtml, meta);
   });
 
-  // 5. Restore explicit page breaks
+  // 6. Restore explicit page breaks
   const pageBreakEl =
     '<div data-page-break="true" class="contract-page-break"><span>Разрыв страницы (новая страница A4)</span></div>';
   html = html
@@ -705,6 +789,15 @@ function stripWordDynamicPageFields(xml: string): string {
   return out;
 }
 
+function decodeXmlBasicEntities(s: string): string {
+  return String(s || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
 export async function extractCleanHeaderFooterRegion(
   zip: JSZip,
   kind: "header" | "footer",
@@ -744,22 +837,45 @@ export async function extractCleanHeaderFooterRegion(
       );
     }
 
-    const rawText = Array.from(xml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g))
-      .map((m) => m[1])
-      .join("")
-      .replace(/\s+/g, " ")
-      .replace(/,\s*стр\.?\s*(?:PAGE|NUMPAGES)?\s*\d*\s*$/gi, "")
-      .replace(/\b(?:PAGE|NUMPAGES)\s*\d*\b/gi, "")
-      .replace(/\bстр\.?\s*$/gi, "")
-      .trim();
+    const pMatches = Array.from(xml.matchAll(/<w:p\b[\s\S]*?<\/w:p>/g)).map((m) => m[0]);
+    const pHtmlList: string[] = [];
+    let totalTextLen = 0;
 
-    if (!imgs.length && !rawText) continue;
+    const extractParaText = (pXml: string) =>
+      decodeXmlBasicEntities(
+        Array.from(pXml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>/g))
+          .map((m) => (m[1] !== undefined ? m[1] : " "))
+          .join("")
+      )
+        .replace(/\s+/g, " ")
+        .replace(/,\s*стр\.?\s*(?:PAGE|NUMPAGES)?\s*\d*\s*$/gi, "")
+        .replace(/\b(?:PAGE|NUMPAGES)\s*\d*\b/gi, "")
+        .replace(/\bстр\.?\s*\d*\s*(?:из\s*\d+)?\s*$/gi, "")
+        .trim();
 
-    const jc = xml.match(/<w:jc\b[^>]*w:val="([^"]+)"/)?.[1];
-    const align = jc === "right" ? "right" : jc === "left" ? "left" : "center";
-    const textPart = rawText ? `<span>${escapeContractHtml(rawText)}</span>` : "";
-    const html = `<p style="text-align: ${align};">${[...imgs, textPart].filter(Boolean).join(" ")}</p>`;
-    const score = (rawText.length > 0 ? 10 : 0) + (imgs.length > 0 ? 3 : 0);
+    if (pMatches.length > 0) {
+      pMatches.forEach((pXml, idx) => {
+        const text = extractParaText(pXml);
+        const paraImgs = idx === 0 ? imgs : [];
+        if (!text && paraImgs.length === 0) return;
+        totalTextLen += text.length;
+        const jc = pXml.match(/<w:jc\b[^>]*w:val="([^"]+)"/)?.[1];
+        const align = jc === "right" ? "right" : jc === "left" ? "left" : "center";
+        const textPart = text ? `<span>${escapeContractHtml(text)}</span>` : "";
+        pHtmlList.push(`<p style="text-align: ${align};">${[...paraImgs, textPart].filter(Boolean).join(" ")}</p>`);
+      });
+    } else {
+      const fallbackText = extractParaText(xml);
+      if (fallbackText || imgs.length > 0) {
+        totalTextLen = fallbackText.length;
+        const textPart = fallbackText ? `<span>${escapeContractHtml(fallbackText)}</span>` : "";
+        pHtmlList.push(`<p style="text-align: center;">${[...imgs, textPart].filter(Boolean).join(" ")}</p>`);
+      }
+    }
+
+    if (pHtmlList.length === 0) continue;
+    const html = pHtmlList.join("");
+    const score = (totalTextLen > 0 ? 10 : 0) + (imgs.length > 0 ? 3 : 0) + (key.endsWith("1.xml") ? 1 : 0);
     candidates.push({ score, html });
   }
 

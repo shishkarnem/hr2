@@ -6744,7 +6744,7 @@ export default function EmployerPanel() {
                               <div className="space-y-3">
                                 {/* Status bar */}
                                 <div className="flex flex-wrap justify-between items-center gap-2 text-sm font-mono text-slate-300">
-                                  <span className="font-bold text-[#E7C768]">🏢 {compName} {compPid && <span className="text-white/70 text-sm font-normal"> (ID: {compPid})</span>}</span>
+                                  <span className="font-bold text-[#E7C768]">🏢 {compName} {vacPid && <span className="text-white/70 text-sm font-normal"> (ID: {vacPid})</span>}</span>
                                   <span className={`px-3 py-1 rounded-full text-sm font-mono border inline-flex items-center gap-1.5 ${
                                     isUpdatingStatus
                                       ? "border-[#E7C768]/70 text-[#E7C768] bg-transparent"

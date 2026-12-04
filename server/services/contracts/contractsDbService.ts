@@ -213,6 +213,15 @@ export async function assertEmployerCompanyAccess(
   req: Request,
   companyIdParam: string
 ): Promise<{ authorized: boolean; company: any | null; employer: any | null; status: number; error?: string }> {
+  const rawAuth = String(req.headers.authorization || "");
+  const bearer = rawAuth.toLowerCase().startsWith("bearer ") ? rawAuth.slice(7).trim() : "";
+  const token = String(req.headers["x-employer-token"] || bearer || "").trim();
+  const hasAdminPwd = Boolean(req.headers["x-admin-password"] || req.query.pwd);
+
+  if (!token && !hasAdminPwd) {
+    return { authorized: false, company: null, employer: null, status: 401, error: "Требуется авторизация работодателя" };
+  }
+
   const company = await resolveCompanyByAnyId(companyIdParam);
   if (!company) {
     return { authorized: false, company: null, employer: null, status: 404, error: "Компания не найдена" };
@@ -222,9 +231,6 @@ export async function assertEmployerCompanyAccess(
     return { authorized: true, company, employer: { id: "admin", role: "admin" }, status: 200 };
   }
 
-  const rawAuth = String(req.headers.authorization || "");
-  const bearer = rawAuth.toLowerCase().startsWith("bearer ") ? rawAuth.slice(7).trim() : "";
-  const token = String(req.headers["x-employer-token"] || bearer || "").trim();
   if (!token) {
     return { authorized: false, company, employer: null, status: 401, error: "Требуется авторизация работодателя" };
   }
@@ -281,13 +287,13 @@ export async function verifyEmployerCompanyWsAccess(
   companyIdParam: string,
   token: string
 ): Promise<{ authorized: boolean; company: any | null; employer: any | null; displayName: string; role: string }> {
+  const cleanToken = String(token || "").trim();
+  if (!cleanToken) {
+    return { authorized: false, company: null, employer: null, displayName: "", role: "" };
+  }
   const company = await resolveCompanyByAnyId(companyIdParam);
   if (!company) {
     return { authorized: false, company: null, employer: null, displayName: "", role: "" };
-  }
-  const cleanToken = String(token || "").trim();
-  if (!cleanToken) {
-    return { authorized: false, company, employer: null, displayName: "", role: "" };
   }
 
   // Check admin session token if applicable via fake req object

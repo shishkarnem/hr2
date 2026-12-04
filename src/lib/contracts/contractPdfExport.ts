@@ -215,12 +215,15 @@ export async function generateContractPdfBlob(
       .contract-a4-content h2 { font-size: 13pt; margin: 10pt 0 6pt 0; font-weight: 700; }
       .contract-a4-content h3 { font-size: 11.5pt; margin: 8pt 0 4pt 0; font-weight: 700; }
       .contract-a4-content ul, .contract-a4-content ol { padding-left: 18pt; margin: 4pt 0 8pt 0; }
-      .contract-a4-content table { width: 100%; border-collapse: collapse; margin: 6pt 0; }
-      .contract-a4-content td, .contract-a4-content th { border: 1px solid #374151; padding: 5pt 6pt; vertical-align: top; }
+      .contract-a4-content table { width: 100%; border-collapse: collapse; margin: 6pt 0; table-layout: fixed; }
+      .contract-a4-content td, .contract-a4-content th { border: 1px solid #374151; padding: 5pt 6pt; vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
+      .contract-a4-content td p, .contract-a4-content th p { margin: 0 0 2pt 0; }
+      .contract-a4-content td p:last-child, .contract-a4-content th p:last-child { margin-bottom: 0; }
       .contract-a4-content table[data-borderless="true"] td, .contract-a4-content table[data-borderless="true"] th,
       .contract-a4-content table[style*="border: none"] td, .contract-a4-content table[style*="border:none"] td { border: none; }
       .contract-a4-content div[data-columns] { display: grid; gap: 12pt; margin: 6pt 0; }
       .contract-a4-content img { max-width: 100%; }
+      .contract-missing-media { display: inline-block; padding: 1pt 4pt; border: 1px dashed #9ca3af; color: #6b7280; font-size: 8.5pt; border-radius: 3px; }
     `;
     offscreen.appendChild(styleEl);
 

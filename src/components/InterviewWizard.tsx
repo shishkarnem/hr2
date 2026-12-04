@@ -200,9 +200,11 @@ interface Props {
   onBack?: () => void;
 }
 
+const MAX_CHECKLIST_QUESTIONS = 30;
+
 const KINDS: { key: Kind; title: string; hint: string; saveLabel: string }[] = [
   { key: "resume",     title: "1. Резюме",    hint: "Важные критерии для скрининга", saveLabel: "Сохранить Скрининг" },
-  { key: "checklist",  title: "2. Чек-лист",  hint: "20 вопросов: 4 типа полей", saveLabel: "Сохранить чек-лист" },
+  { key: "checklist",  title: "2. Чек-лист",  hint: `Создано 0 из ${MAX_CHECKLIST_QUESTIONS} вопросов`, saveLabel: "Сохранить чек-лист" },
   { key: "situations", title: "3. Ситуации",  hint: "3 ролевые ситуации", saveLabel: "Сохранить ситуации" },
 ];
 
@@ -2403,7 +2405,9 @@ export default function InterviewWizard({
                     {k.title}
                   </div>
                   <div className={`text-sm mt-1 ${isSelected ? "text-[#17344F]/90 font-semibold" : "text-white/90"}`}>
-                    {k.hint}
+                    {k.key === "checklist"
+                      ? `${checklist.length} из ${MAX_CHECKLIST_QUESTIONS} вопросов: 4 типа полей`
+                      : k.hint}
                   </div>
                 </button>
               );
@@ -2552,12 +2556,14 @@ export default function InterviewWizard({
                         title={
                           sf.type === "multiselect" && sf.options
                             ? `Стандартное поле (мультисписок): ${sf.options.join(", ")}`
+                            : sf.type === "select" && sf.options
+                            ? `Стандартное поле (один из списка): ${sf.options.join(", ")}`
                             : "Стандартное текстовое поле"
                         }
                       >
                         <span className="font-medium text-white">{sf.label}</span>
                         <span className="text-white/65">
-                          ({sf.type === "multiselect" ? "мультисписок" : "текст"})
+                          ({sf.type === "multiselect" ? "мультисписок" : sf.type === "select" ? "один из списка" : "текст"})
                         </span>
                       </span>
                     ))}
@@ -2574,13 +2580,15 @@ export default function InterviewWizard({
                         title={
                           cf.type === "multiselect" && cf.options
                             ? `Кастомное поле (мультисписок): ${cf.options.join(", ")}`
+                            : cf.type === "select" && cf.options
+                            ? `Кастомное поле (один из списка): ${cf.options.join(", ")}`
                             : "Кастомное текстовое поле"
                         }
                       >
                         <Sparkles className="h-3.5 w-3.5 text-[#E7C768] shrink-0" />
                         <span className="font-semibold text-[#fceabb]">{cf.label}</span>
                         <span className="text-white/75">
-                          ({cf.type === "multiselect" ? "мультисписок" : "текст"})
+                          ({cf.type === "multiselect" ? "мультисписок" : cf.type === "select" ? "один из списка" : "текст"})
                         </span>
                       </span>
                     ))}
@@ -2697,7 +2705,7 @@ export default function InterviewWizard({
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="text-sm font-bold bg-gradient-to-r from-[#F4EE8E] via-[#E7C768] to-[#D99E41] bg-clip-text text-transparent">
-                    Вопросов: {checklist.length}/30
+                    Вопросов: {checklist.length} / {MAX_CHECKLIST_QUESTIONS} (создано {checklist.length}, лимит {MAX_CHECKLIST_QUESTIONS})
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-sm text-white/90">
                     {(["choice", "multichoice", "text", "paragraph"] as ChecklistQKind[]).map((kType) => {
@@ -3149,7 +3157,7 @@ export default function InterviewWizard({
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <button
                     type="button"
-                    disabled={checklist.length >= 30}
+                    disabled={checklist.length >= MAX_CHECKLIST_QUESTIONS}
                     onClick={() => {
                       const nextQs = [
                         ...checklist,
@@ -3164,7 +3172,7 @@ export default function InterviewWizard({
                   </button>
                   <button
                     type="button"
-                    disabled={checklist.length >= 30}
+                    disabled={checklist.length >= MAX_CHECKLIST_QUESTIONS}
                     onClick={() => {
                       const nextQs = [
                         ...checklist,
@@ -3186,7 +3194,7 @@ export default function InterviewWizard({
                   </button>
                   <button
                     type="button"
-                    disabled={checklist.length >= 30}
+                    disabled={checklist.length >= MAX_CHECKLIST_QUESTIONS}
                     onClick={() => {
                       const nextQs = [...checklist, { id: `q${Date.now()}`, kind: "text" as const, question: "", expected_answer: "" }];
                       const pt = Number((100 / nextQs.length).toFixed(2));
@@ -3198,7 +3206,7 @@ export default function InterviewWizard({
                   </button>
                   <button
                     type="button"
-                    disabled={checklist.length >= 30}
+                    disabled={checklist.length >= MAX_CHECKLIST_QUESTIONS}
                     onClick={() => {
                       const nextQs = [
                         ...checklist,
@@ -3211,6 +3219,11 @@ export default function InterviewWizard({
                   >
                     <Plus className="w-4 h-4 text-[#17344F]" /> Абзац
                   </button>
+                  {checklist.length >= MAX_CHECKLIST_QUESTIONS && (
+                    <span className="text-sm text-[#E7C768]">
+                      Достигнут максимум {MAX_CHECKLIST_QUESTIONS} вопросов.
+                    </span>
+                  )}
                   <div className="ml-auto flex flex-wrap items-center gap-3">
                     {savedFlash === "checklist" && saving !== "checklist" && (
                       <span className="flex items-center gap-1.5 text-sm font-bold text-[#E7C768] animate-fade-in">

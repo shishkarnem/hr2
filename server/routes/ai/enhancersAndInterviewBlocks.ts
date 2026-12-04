@@ -383,7 +383,9 @@ const handleGenerateMoreCustomFields = async (req: Request, res: Response) => {
     return res.json({
       ok: true,
       added_fields: addedFields,
+      generatedFields: addedFields,
       custom_fields: allCustomFields,
+      customFields: allCustomFields,
       candidate_fields_config: { customFields: allCustomFields },
     });
   } catch (err: any) {

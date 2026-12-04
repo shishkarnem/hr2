@@ -835,13 +835,30 @@ export async function deleteProjectFromProTalkDB(db: PgDBWrapper, id: string) {
 
 export async function loadAllFromProTalkDB(dbWrapper: PgDBWrapper, targetDb: any = {}) {
   try {
-    const [empRows, compRows, projRows, candRows, payRows] = await Promise.all([
+    const { isTransientPgNetworkError } = await import("./pgClient");
+    const results = await Promise.allSettled([
       dbWrapper.all("SELECT id, public_id, user_id, name, email, company_name, phone, telegram_username, balance, limits_json, registered_via, created_at FROM employers"),
       dbWrapper.all("SELECT id, public_id, employer_id, name, slug, industry, staff, description, active_vacancies, sites, logo_url, status, is_published FROM companies"),
       dbWrapper.all("SELECT id, public_id, employer_id, company_id, company_name, company_slug, role_name, slug, salary_terms, schedule_terms, motivation_text, status, is_published, checklist_questions, roleplay_questions FROM projects"),
       dbWrapper.all("SELECT id, public_id, project_id, company_id, full_name, email, phone, stage, crm_stage, current_stage, score, overall_score, resume_score, checklist_score, situations_score, created_at FROM candidates ORDER BY created_at DESC LIMIT 300"),
       dbWrapper.all("SELECT id, employer_id, company_name, amount, item_type, item_name, status, created_at FROM payments"),
     ]);
+
+    const empRows = results[0].status === "fulfilled" ? results[0].value : [];
+    const compRows = results[1].status === "fulfilled" ? results[1].value : [];
+    const projRows = results[2].status === "fulfilled" ? results[2].value : [];
+    const candRows = results[3].status === "fulfilled" ? results[3].value : [];
+    const payRows = results[4].status === "fulfilled" ? results[4].value : [];
+
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (rejected.length > 0) {
+      const firstReason = rejected[0].reason;
+      if (isTransientPgNetworkError(firstReason)) {
+        console.info("[BD ProTalk] Внешняя БД временно недоступна при загрузке кэша; данные подгрузятся при следующем обращении.");
+      } else {
+        console.warn("[BD ProTalk] Partial load warning:", firstReason?.message || firstReason);
+      }
+    }
 
     if (empRows.length > 0) {
       targetDb.employers = empRows.map((r: any) => ({
@@ -924,7 +941,7 @@ export async function loadAllFromProTalkDB(dbWrapper: PgDBWrapper, targetDb: any
       }));
     }
   } catch (err: any) {
-    console.error("[BD ProTalk] Error loading state into memory:", err.message);
+    console.warn("[BD ProTalk] State sync skipped:", err?.message || err);
   }
   return targetDb;
 }

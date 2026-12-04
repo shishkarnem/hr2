@@ -251,8 +251,10 @@ function macroizeCompanyPreambleAndTables(rawHtml: string, isEng: boolean): stri
     return tableHtml;
   });
 
-  // Убираем отдельно стоящие дублирующие печати-картинки сразу после таблиц подписей (так как {{company.seal_img}} уже внутри ячейки подписи)
-  html = html.replace(/(<\/table>\s*)(?:<p[^>]*>\s*<img\b[^>]*>\s*<\/p>\s*)+/gi, "$1");
+  // Убираем отдельно стоящие дублирующие печати-картинки до или сразу после таблиц реквизитов/подписей (так как {{company.seal_img}} уже внутри ячейки)
+  html = html
+    .replace(/(?:<p[^>]*>\s*(?:<strong>)?\s*<img\b[^>]*>\s*(?:<\/strong>)?\s*<\/p>\s*)+(<table\b)/gi, "$1")
+    .replace(/(<\/table>\s*)(?:<p[^>]*>\s*(?:<strong>)?\s*<img\b[^>]*>\s*(?:<\/strong>)?\s*<\/p>\s*)+/gi, "$1");
 
   // Страховка: если остались упоминания юрлица в тексте договора/приложений — также переводим на макрос
   html = html

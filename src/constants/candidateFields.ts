@@ -1,4 +1,4 @@
-export type CandidateFieldType = "text" | "multiselect";
+export type CandidateFieldType = "text" | "select" | "multiselect";
 
 export interface StandardCandidateFieldDef {
   key: string;
@@ -18,6 +18,7 @@ export interface CustomCandidateFieldDef {
   options?: string[];
   placeholder?: string;
   description?: string;
+  hint?: string;
 }
 
 export interface VacancyCandidateFieldsConfig {
@@ -175,6 +176,42 @@ export function parseMultiselectArray(raw: any): string[] {
   return [];
 }
 
+export function normalizeSelectOption(raw: any, options?: string[]): string {
+  let candidate = "";
+  if (Array.isArray(raw)) {
+    candidate = String(raw.map((x) => String(x ?? "").trim()).find(Boolean) || "").trim();
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          candidate = String(parsed.map((x) => String(x ?? "").trim()).find(Boolean) || "").trim();
+        }
+      } catch {}
+    }
+    if (!candidate) {
+      candidate = trimmed.split(/[,;\n]+/).map((s) => s.trim()).find(Boolean) || trimmed;
+    }
+  } else if (raw !== null && raw !== undefined) {
+    candidate = String(raw).trim();
+  }
+
+  if (!candidate) return "";
+  if (Array.isArray(options) && options.length > 0) {
+    const exact = options.find((o) => o.trim().toLowerCase() === candidate.toLowerCase());
+    if (exact) return exact;
+    const partial = options.find(
+      (o) =>
+        candidate.toLowerCase().includes(o.trim().toLowerCase()) ||
+        o.trim().toLowerCase().includes(candidate.toLowerCase())
+    );
+    if (partial) return partial;
+  }
+  return candidate;
+}
+
 export function normalizeStandardFieldsFromCandidate(cand: any): Record<string, any> {
   const result: Record<string, any> = {};
   if (!cand || typeof cand !== "object") {
@@ -281,16 +318,57 @@ export function parseVacancyCustomFieldsConfig(rawConfig: any): VacancyCandidate
       return { standardFieldsEnabled: true, customFields: defaultFields };
     }
   }
+  const normalizeCustomItem = (f: any, idx: number): CustomCandidateFieldDef => {
+    const rawType = String(f.type || "").toLowerCase().trim();
+    const resolvedType: CandidateFieldType =
+      rawType === "select" || rawType === "choice" || rawType === "single_choice" || rawType === "radio"
+        ? "select"
+        : rawType === "multiselect" || rawType === "multichoice"
+        ? "multiselect"
+        : Array.isArray(f.options) && f.options.length > 0 && rawType !== "text"
+        ? "multiselect"
+        : "text";
+
+    const parsedOptions =
+      resolvedType === "select" || resolvedType === "multiselect"
+        ? parseMultiselectArray(f.options || f.choices || [])
+        : undefined;
+
+    const resolvedHintRaw = f.description !== undefined && f.description !== null && String(f.description).trim() !== ""
+      ? String(f.description).trim()
+      : f.hint !== undefined && f.hint !== null && String(f.hint).trim() !== ""
+      ? String(f.hint).trim()
+      : "";
+    const resolvedHint = resolvedHintRaw || undefined;
+
+    return {
+      ...f,
+      id: String(f.id || `cf_${f.key}_${idx}`),
+      key: String(f.key).trim(),
+      label: String(f.label).trim(),
+      type: resolvedType,
+      options:
+        resolvedType === "select" || resolvedType === "multiselect"
+          ? parsedOptions && parsedOptions.length > 0
+            ? parsedOptions
+            : ["Да", "Нет", "Частично"]
+          : undefined,
+      description: resolvedHint,
+      hint: resolvedHint,
+      placeholder: f.placeholder ? String(f.placeholder) : resolvedHint || String(f.label).trim(),
+    };
+  };
+
   if (Array.isArray(obj)) {
     return {
       standardFieldsEnabled: true,
-      customFields: obj.filter((f) => f && f.key && f.label),
+      customFields: obj.filter((f) => f && f.key && f.label).map(normalizeCustomItem),
     };
   }
   if (obj && typeof obj === "object" && Array.isArray(obj.customFields)) {
     return {
       standardFieldsEnabled: true,
-      customFields: obj.customFields.filter((f: any) => f && f.key && f.label),
+      customFields: obj.customFields.filter((f: any) => f && f.key && f.label).map(normalizeCustomItem),
     };
   }
   return { standardFieldsEnabled: true, customFields: defaultFields };

@@ -256,7 +256,14 @@ export async function getTelegramTokenFromDB(db?: ProTalkDbWrapper): Promise<str
       }
     }
   } catch (e: any) {
-    console.error("[Telegram] Error reading token from ProTalk PG:", e.message);
+    const { isTransientPgNetworkError } = await import("../db/pgClient").catch(() => ({
+      isTransientPgNetworkError: () => false,
+    }));
+    if (isTransientPgNetworkError(e)) {
+      console.info("[Telegram] Внешняя БД временно недоступна при чтении токена; используется резервный токен.");
+    } else {
+      console.warn("[Telegram] Notice reading token from ProTalk PG:", e?.message || e);
+    }
   }
   return process.env.TELEGRAM_BOT_TOKEN || "8969850170:AAEQLiyXNTJvoXCXElzmCndGjnC-e9t00mQ";
 }
@@ -648,8 +655,12 @@ export async function notifyProfileChangesToTelegram(
 
 let isWorkerRunning = false;
 
+let txWorkerBackoffUntil = 0;
+let lastTxWorkerOutageLogAt = 0;
+
 export async function processPendingTransactionNotifications(db: ProTalkDbWrapper) {
   if (isWorkerRunning) return 0;
+  if (Date.now() < txWorkerBackoffUntil) return 0;
   isWorkerRunning = true;
 
   try {
@@ -855,7 +866,19 @@ export async function processPendingTransactionNotifications(db: ProTalkDbWrappe
     }
     return processedCount;
   } catch (err: any) {
-    console.error("[TelegramNotifier] Error processing transactions:", err.message);
+    const { isTransientPgNetworkError } = await import("../db/pgClient").catch(() => ({
+      isTransientPgNetworkError: () => false,
+    }));
+    if (isTransientPgNetworkError(err)) {
+      txWorkerBackoffUntil = Date.now() + 30000;
+      const now = Date.now();
+      if (now - lastTxWorkerOutageLogAt > 120000) {
+        lastTxWorkerOutageLogAt = now;
+        console.info("[TelegramNotifier] Временная пауза проверки транзакций (ожидание восстановления связи с БД).");
+      }
+    } else {
+      console.error("[TelegramNotifier] Error processing transactions:", err?.message || err);
+    }
     return 0;
   } finally {
     isWorkerRunning = false;

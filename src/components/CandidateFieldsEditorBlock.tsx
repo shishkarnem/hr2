@@ -7,6 +7,7 @@ import {
   normalizeCustomFieldsFromCandidate,
   parseVacancyCustomFieldsConfig,
   parseMultiselectArray,
+  normalizeSelectOption,
   formatCandidateFieldValueForDisplay,
 } from "../constants/candidateFields";
 import {
@@ -118,7 +119,7 @@ export const CandidateFieldsEditorBlock: React.FC<CandidateFieldsEditorBlockProp
   const [newOptionInputs, setNewOptionInputs] = useState<Record<string, string>>({});
   const [showAddCustomFieldForm, setShowAddCustomFieldForm] = useState(false);
   const [newCustomLabel, setNewCustomLabel] = useState("");
-  const [newCustomType, setNewCustomType] = useState<"text" | "multiselect">("text");
+  const [newCustomType, setNewCustomType] = useState<"text" | "select" | "multiselect">("text");
   const [newCustomOptions, setNewCustomOptions] = useState("");
   const [isCollapsed, setIsCollapsed] = useState(false);
 
@@ -164,6 +165,35 @@ export const CandidateFieldsEditorBlock: React.FC<CandidateFieldsEditorBlockProp
     }
   };
 
+  const handleToggleSelect = (
+    target: "standard" | "custom",
+    key: string,
+    option: string
+  ) => {
+    if (target === "standard") {
+      const current = normalizeSelectOption(standardFields[key]);
+      const next = current.toLowerCase() === option.toLowerCase() ? "" : option;
+      setStandardFields((prev) => ({ ...prev, [key]: next }));
+    } else {
+      const current = normalizeSelectOption(customFields[key]);
+      const next = current.toLowerCase() === option.toLowerCase() ? "" : option;
+      setCustomFields((prev) => ({ ...prev, [key]: next }));
+    }
+  };
+
+  const handleSetCustomSelectOption = (target: "standard" | "custom", key: string) => {
+    const inputKey = `${target}_${key}`;
+    const rawVal = (newOptionInputs[inputKey] || "").trim();
+    if (!rawVal) return;
+    const singleVal = normalizeSelectOption(rawVal);
+    if (target === "standard") {
+      setStandardFields((prev) => ({ ...prev, [key]: singleVal }));
+    } else {
+      setCustomFields((prev) => ({ ...prev, [key]: singleVal }));
+    }
+    setNewOptionInputs((prev) => ({ ...prev, [inputKey]: "" }));
+  };
+
   const handleAddCustomMultiselectTag = (target: "standard" | "custom", key: string) => {
     const inputKey = `${target}_${key}`;
     const rawVal = (newOptionInputs[inputKey] || "").trim();
@@ -189,7 +219,7 @@ export const CandidateFieldsEditorBlock: React.FC<CandidateFieldsEditorBlockProp
       .replace(/[^a-zа-яё0-9]+/gi, "_")
       .replace(/^_+|_+$/g, "") || `custom_${Date.now()}`;
     const opts =
-      newCustomType === "multiselect"
+      newCustomType === "select" || newCustomType === "multiselect"
         ? parseMultiselectArray(newCustomOptions).length > 0
           ? parseMultiselectArray(newCustomOptions)
           : ["Да", "Нет"]
@@ -430,13 +460,14 @@ export const CandidateFieldsEditorBlock: React.FC<CandidateFieldsEditorBlockProp
                   />
                   <select
                     value={newCustomType}
-                    onChange={(e) => setNewCustomType(e.target.value as "text" | "multiselect")}
+                    onChange={(e) => setNewCustomType(e.target.value as "text" | "select" | "multiselect")}
                     className="px-3 py-2 rounded-xl border border-white/20 backdrop-blur-md text-white bg-transparent text-[14px] focus:outline-none focus:border-[#d4af37]"
                   >
                     <option value="text" className="bg-[#14161d] text-white">Тип: Текст</option>
+                    <option value="select" className="bg-[#14161d] text-white">Тип: Один из списка</option>
                     <option value="multiselect" className="bg-[#14161d] text-white">Тип: Мультисписок</option>
                   </select>
-                  {newCustomType === "multiselect" ? (
+                  {newCustomType === "select" || newCustomType === "multiselect" ? (
                     <input
                       type="text"
                       value={newCustomOptions}
@@ -454,13 +485,13 @@ export const CandidateFieldsEditorBlock: React.FC<CandidateFieldsEditorBlockProp
                     </button>
                   )}
                 </div>
-                {newCustomType === "multiselect" && (
+                {(newCustomType === "select" || newCustomType === "multiselect") && (
                   <button
                     type="button"
                     onClick={handleAddCustomFieldInline}
                     className="px-4 py-2 rounded-xl border border-[#d4af37] text-[#fceabb] font-semibold text-[14px]"
                   >
-                    Создать мультисписок
+                    {newCustomType === "select" ? "Создать один из списка" : "Создать мультисписок"}
                   </button>
                 )}
               </div>
@@ -476,8 +507,13 @@ export const CandidateFieldsEditorBlock: React.FC<CandidateFieldsEditorBlockProp
                 .map((field) => {
                   const rawVal = customFields[field.key] ?? customFields[field.label];
                   const selectedArr = field.type === "multiselect" ? parseMultiselectArray(rawVal) : [];
+                  const selectedSingle =
+                    field.type === "select" ? normalizeSelectOption(rawVal, field.options) : "";
                   const allOptions = Array.from(
-                    new Set([...(field.options || []), ...selectedArr])
+                    new Set([
+                      ...(field.options || []),
+                      ...(field.type === "select" ? (selectedSingle ? [selectedSingle] : []) : selectedArr),
+                    ])
                   );
 
                   return (
@@ -490,7 +526,11 @@ export const CandidateFieldsEditorBlock: React.FC<CandidateFieldsEditorBlockProp
                           {field.label}
                         </span>
                         <span className="text-[14px] text-white/60 shrink-0">
-                          {field.type === "multiselect" ? "Мультисписок" : "Текст"}
+                          {field.type === "multiselect"
+                            ? "Мультисписок"
+                            : field.type === "select"
+                            ? "Один из списка"
+                            : "Текст"}
                         </span>
                       </div>
 
@@ -506,6 +546,16 @@ export const CandidateFieldsEditorBlock: React.FC<CandidateFieldsEditorBlockProp
                                   {tag}
                                 </span>
                               ))}
+                            </div>
+                          ) : (
+                            <div className="text-white/55 text-[14px]">Не указано</div>
+                          )
+                        ) : field.type === "select" ? (
+                          selectedSingle ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              <span className="px-2.5 py-1 rounded-lg border border-[#d4af37]/60 text-[#fceabb] text-[14px] break-words">
+                                {selectedSingle}
+                              </span>
                             </div>
                           ) : (
                             <div className="text-white/55 text-[14px]">Не указано</div>
@@ -563,6 +613,62 @@ export const CandidateFieldsEditorBlock: React.FC<CandidateFieldsEditorBlockProp
                               className="px-2.5 py-1.5 rounded-lg border border-[#d4af37]/60 text-[#fceabb] text-[14px] shrink-0"
                             >
                               +
+                            </button>
+                          </div>
+                        </div>
+                      ) : field.type === "select" ? (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap gap-1.5">
+                            {allOptions.map((opt) => {
+                              const active =
+                                Boolean(selectedSingle) &&
+                                selectedSingle.toLowerCase() === opt.toLowerCase();
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() => handleToggleSelect("custom", field.key, opt)}
+                                  className={`px-2.5 py-1 rounded-lg border text-[14px] transition-all break-words flex items-center gap-1.5 ${
+                                    active
+                                      ? "border-[#d4af37] text-[#fceabb] font-semibold shadow-[0_0_10px_rgba(212,175,55,0.25)]"
+                                      : "border-white/20 text-white/75 hover:border-white/40"
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block w-2.5 h-2.5 rounded-full border ${
+                                      active ? "border-[#d4af37] bg-[#d4af37]" : "border-white/40"
+                                    }`}
+                                  />
+                                  <span>{opt}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={newOptionInputs[`custom_${field.key}`] || ""}
+                              onChange={(e) =>
+                                setNewOptionInputs((prev) => ({
+                                  ...prev,
+                                  [`custom_${field.key}`]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  handleSetCustomSelectOption("custom", field.key);
+                                }
+                              }}
+                              placeholder="Указать один свой вариант..."
+                              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-white/20 backdrop-blur-md text-white placeholder-white/45 text-[14px] focus:outline-none focus:border-[#d4af37]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSetCustomSelectOption("custom", field.key)}
+                              className="px-2.5 py-1.5 rounded-lg border border-[#d4af37]/60 text-[#fceabb] text-[14px] shrink-0"
+                            >
+                              Выбрать
                             </button>
                           </div>
                         </div>

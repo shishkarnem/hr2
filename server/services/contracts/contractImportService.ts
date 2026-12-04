@@ -11,11 +11,24 @@ import {
   postProcessMammothHtml,
   preprocessDocxXmlForImport,
 } from "./docxLayoutEnricher";
+import {
+  macroizeImportedContractHtml,
+  macroizeImportedHeaderFooterHtml,
+} from "./macroizer/contractMacroizer";
 
 const MAX_IMPORT_BYTES = 12 * 1024 * 1024; // 12 MB
 const DEFAULT_UPLOAD_TOKEN =
   process.env.PROTALK_UPLOAD_TOKEN ||
   "YGteXX1vXVluYlh3GHAXLVsoEzcRMC49MCcdHwESNBEMUh5fKCIfNHINdUo1AxQYaGtdWGtjUgVvAH9YAmk";
+
+export {
+  buildMacroChipHtml,
+  replaceLegacyPlaceholdersWithMacros,
+  wrapPlainMacroPlaceholdersWithChips,
+  macroizeLabeledCellContent,
+  macroizeImportedContractHtml,
+  macroizeImportedHeaderFooterHtml,
+} from "./macroizer/contractMacroizer";
 
 export interface ExtractedContractAsset {
   kind: "seal" | "signature" | "logo";
@@ -430,11 +443,11 @@ async function importDocxSmart(
     if (m.message) warnings.push(m.message);
   }
 
-  // Восстанавливаем ширины столбцов, границы, координаты и размеры картинок, многострочные блоки и разрывы страниц
+  // Восстанавливаем ширины столбцов, границы, координаты и размеры картинок, многострочные блоки, разрывы страниц и макросы в таблицах/тексте
   const enrichedHtml = postProcessMammothHtml(res.value || "<p></p>", tableMetas, imageMetas);
-  const cleanHtml = sanitizeContractHtml(enrichedHtml);
+  const cleanHtml = macroizeImportedContractHtml(enrichedHtml);
 
-  // 4. Извлекаем верхний и нижний колонтитул без технического XML-мусора и с сохранением текста
+  // 4. Извлекаем верхний и нижний колонтитул без технического XML-мусора и с сохранением текста и макросов
   const [headerHtml, footerHtml] = await Promise.all([
     extractCleanHeaderFooterRegion(zip, "header", mediaPathToAsset),
     extractCleanHeaderFooterRegion(zip, "footer", mediaPathToAsset),
@@ -444,8 +457,8 @@ async function importDocxSmart(
     html: cleanHtml,
     format: "docx",
     warnings: warnings.slice(0, 5),
-    headerHtml: headerHtml ? sanitizeContractHtml(headerHtml) : undefined,
-    footerHtml: footerHtml ? sanitizeContractHtml(footerHtml) : undefined,
+    headerHtml: headerHtml ? macroizeImportedHeaderFooterHtml(headerHtml) : undefined,
+    footerHtml: footerHtml ? macroizeImportedHeaderFooterHtml(footerHtml) : undefined,
     pageSettings,
     extractedAssets: Array.from(hashToAsset.values()),
   };
@@ -469,7 +482,7 @@ export async function importContractBufferToHtml(
   if (ext === "txt" || ext === "md") {
     const text = decodeTxtBuffer(buffer);
     return {
-      html: sanitizeContractHtml(textToHtmlParagraphs(text)),
+      html: macroizeImportedContractHtml(textToHtmlParagraphs(text)),
       format: ext,
       warnings,
     };
@@ -480,7 +493,7 @@ export async function importContractBufferToHtml(
     const bodyMatch = raw.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
     const inner = bodyMatch ? bodyMatch[1] : raw;
     return {
-      html: sanitizeContractHtml(inner || "<p></p>"),
+      html: macroizeImportedContractHtml(inner || "<p></p>"),
       format: "html",
       warnings,
     };
@@ -488,7 +501,7 @@ export async function importContractBufferToHtml(
 
   if (ext === "rtf") {
     const rawRtf = decodeTxtBuffer(buffer);
-    const html = sanitizeContractHtml(rtfToHtml(rawRtf));
+    const html = macroizeImportedContractHtml(rtfToHtml(rawRtf));
     return {
       html,
       format: "rtf",
@@ -510,7 +523,7 @@ export async function importContractBufferToHtml(
       throw new Error("Не удалось извлечь текст из файла .doc. Попробуйте пересохранить его в .docx.");
     }
     return {
-      html: sanitizeContractHtml(textToHtmlParagraphs(bodyText)),
+      html: macroizeImportedContractHtml(textToHtmlParagraphs(bodyText)),
       format: "doc",
       warnings: [
         "Старый формат .doc импортирован как структурированный текст; таблицы при необходимости откорректируйте в редакторе.",

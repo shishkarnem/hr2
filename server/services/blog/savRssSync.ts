@@ -314,12 +314,17 @@ export async function syncSavRssFeed(options?: {
         sourceUrl,
       };
     } catch (err: any) {
-      const msg = err?.message || "RSS sync failed";
-      const isUpstreamOutage = typeof msg === "string" && msg.startsWith("All SAV RSS sources failed:");
+      const msg = err?.message || "RSS sync skipped";
+      const { isTransientPgNetworkError } = await import("../../db/pgClient").catch(() => ({
+        isTransientPgNetworkError: () => false,
+      }));
+      const isUpstreamOutage =
+        (typeof msg === "string" && msg.startsWith("All SAV RSS sources failed:")) ||
+        isTransientPgNetworkError(err);
       if (isUpstreamOutage) {
-        console.info("[SAV RSS Sync] Внешние RSS-источники временно недоступны; используются сохранённые статьи в БД.");
+        console.info("[SAV RSS Sync] Внешние RSS-источники или БД временно недоступны; используются сохранённые статьи в БД.");
       } else {
-        console.info("[SAV RSS Sync] Синхронизация пропущена:", msg);
+        console.info("[SAV RSS Sync] Синхронизация временно отложена:", String(msg).replace(/fetch failed/gi, "сетевой таймаут"));
       }
       return {
         ok: false,

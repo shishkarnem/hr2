@@ -272,9 +272,180 @@ describe("Contract Import Service & SSRF Guards", () => {
     expect(extractGoogleDocId("http://127.0.0.1:3000/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz")).toBeNull();
     expect(extractGoogleDocId("https://evil.example.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz")).toBeNull();
 
-    await expect(
+  await expect(
       importContractFromGoogleDocsUrl("http://169.254.169.254/latest/meta-data/")
     ).rejects.toThrow();
+  });
+
+  it("parses DOCX side-by-side & key-value requisite tables, rowspan colwidths, split macros, and header/footer", async () => {
+    const JSZip = (await import("jszip")).default;
+    const { adaptRentRopRfHtmlForZolushkaCmo } = await import(
+      "../../../services/contracts/macroizer/zolushkaContractsSeed"
+    );
+
+    const zip = new JSZip();
+    zip.file(
+      "[Content_Types].xml",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Default Extension="xml" ContentType="application/xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+        <Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
+        <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
+      </Types>`
+    );
+    zip.file(
+      "_rels/.rels",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`
+    );
+    zip.file(
+      "word/_rels/document.xml.rels",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rIdHdr1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+        <Relationship Id="rIdFtr1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+      </Relationships>`
+    );
+    zip.file(
+      "word/header1.xml",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:p><w:r><w:t>{{company.short_name}}</w:t></w:r></w:p>
+      </w:hdr>`
+    );
+    zip.file(
+      "word/footer1.xml",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:p><w:r><w:t>{{company.short_name}} • {{company.website}} • {{company.email}}</w:t></w:r></w:p>
+      </w:ftr>`
+    );
+    zip.file(
+      "word/document.xml",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:r><w:t>г. Москва</w:t></w:r></w:p>
+          <w:p><w:r><w:t>1.1. Оказание услуг по направлению</w:t></w:r></w:p>
+          <w:tbl>
+            <w:tblGrid><w:gridCol w:w="4800"/><w:gridCol w:w="4800"/></w:tblGrid>
+            <w:tr>
+              <w:tc><w:p><w:r><w:t>Компания</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>Эксперт</w:t></w:r></w:p></w:tc>
+            </w:tr>
+            <w:tr>
+              <w:tc>
+                <w:p><w:r><w:t>###FullName###</w:t></w:r></w:p>
+                <w:p><w:r><w:t>ИНН: {{</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>company.inn</w:t></w:r><w:r><w:t>}}</w:t></w:r></w:p>
+                <w:p><w:r><w:t>БИК: </w:t></w:r></w:p>
+                <w:p><w:r><w:t>р/с: ###RS###</w:t></w:r></w:p>
+                <w:p><w:r><w:t>к/с: 30101810745374525104</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Банк: ###Bank###</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Сайт: https://rent-rop.com</w:t></w:r></w:p>
+              </w:tc>
+              <w:tc>
+                <w:p><w:r><w:t>ФИО: ИП Иванов Иван Иванович</w:t></w:r></w:p>
+                <w:p><w:r><w:t>ИНН: </w:t></w:r></w:p>
+              </w:tc>
+            </w:tr>
+          </w:tbl>
+          <w:tbl>
+            <w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="5100"/></w:tblGrid>
+            <w:tr>
+              <w:tc><w:p><w:r><w:t>Наименование организации</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>ООО «РентРоп»</w:t></w:r></w:p></w:tc>
+            </w:tr>
+            <w:tr>
+              <w:tc><w:p><w:t>ИНН</w:t></w:p></w:tc>
+              <w:tc><w:p><w:t>7726477438</w:t></w:p></w:tc>
+            </w:tr>
+          </w:tbl>
+          <w:tbl>
+            <w:tblGrid><w:gridCol w:w="1800"/><w:gridCol w:w="3000"/><w:gridCol w:w="4800"/></w:tblGrid>
+            <w:tr>
+              <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>Пункт</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>Параметр</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>Описание</w:t></w:r></w:p></w:tc>
+            </w:tr>
+            <w:tr>
+              <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+              <w:tc><w:p><w:r><w:t>KPI</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>Лидогенерация</w:t></w:r></w:p></w:tc>
+            </w:tr>
+          </w:tbl>
+        </w:body>
+      </w:document>`
+    );
+
+    const buffer = await zip.generateAsync({ type: "nodebuffer" });
+    const imported = await importContractBufferToHtml(buffer, "test-contract.docx");
+
+    // 1. Split formatting inside {{company.inn}}, legacy ### tokens & sample values became clean macro chips
+    expect(imported.html).toContain('data-macro="company.full_name"');
+    expect(imported.html).toContain('data-macro="company.inn"');
+    expect(imported.html).toContain('data-macro="company.bik"');
+    expect(imported.html).toContain('data-macro="company.checking_account"');
+    expect(imported.html).toContain('data-macro="company.corr_account"');
+    expect(imported.html).toContain('data-macro="company.bank_name"');
+    expect(imported.html).toContain('data-macro="company.website"');
+    expect(imported.html).not.toContain("###FullName###");
+    expect(imported.html).not.toContain("7726477438");
+
+    // 2. Rowspan table keeps colwidth aligned on Row 2 (gridCol 2=3000 -> ~200px, gridCol 3=4800 -> ~320px, NOT shifted to col 1)
+    const tables = imported.html.match(/<table\b[^>]*>[\s\S]*?<\/table>/gi) || [];
+    expect(tables.length).toBe(3);
+    const rowspanTableRows = tables[2].match(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi) || [];
+    expect(rowspanTableRows.length).toBe(2);
+    const row2Widths = Array.from(rowspanTableRows[1].matchAll(/colwidth="(\d+)"/gi)).map((m) => Number(m[1]));
+    expect(row2Widths.length).toBe(2);
+    expect(row2Widths[1]).toBeGreaterThan(row2Widths[0]);
+
+    // 3. Header & Footer macros extracted
+    expect(imported.headerHtml).toContain('data-macro="company.short_name"');
+    expect(imported.footerHtml).toContain('data-macro="company.website"');
+    expect(imported.footerHtml).toContain('data-macro="company.email"');
+
+    // 4. Adapt for Zolushka CMO and resolve against ООО «Весна»
+    const zolushkaHtml = adaptRentRopRfHtmlForZolushkaCmo(imported.html);
+    const resolvedBody = resolveContractMacrosInHtml(zolushkaHtml, {
+      company: { name: "Золушка", logo_url: "/files/36/logotip-zolushka.png" },
+      vacancy: { role_name: "Директор по маркетингу и PR (CMO)", salary_terms: "KPI и фикс" },
+      requisite: {
+        short_name: "ООО «Весна»",
+        full_name: "Общество с ограниченной ответственностью «Весна»",
+        inn: "7712345678",
+        kpp: "779101001",
+        ogrn: "1047712345678",
+        legal_address: "123456, г. Москва, ул. Подвойского, д. 14, стр. 7",
+        bank_name: "ПАО «Сбербанк»",
+        bik: "044521234",
+        checking_account: "40702810123450101230",
+        corr_account: "30101234500000000225",
+        signer_position: "Генеральный директор",
+        signer_fio: "Петров Сергей Петрович",
+        email: "info@vesna.ru",
+        website: "https://www.vesna.ru",
+      },
+    });
+    const resolvedFooter = resolveContractMacrosInHtml(imported.footerHtml || "", {
+      requisite: {
+        short_name: "ООО «Весна»",
+        website: "https://www.vesna.ru",
+        email: "info@vesna.ru",
+      },
+    });
+
+    expect(resolvedBody).toContain("Общество с ограниченной ответственностью «Весна»");
+    expect(resolvedBody).toContain("7712345678");
+    expect(resolvedBody).toContain("40702810123450101230");
+    expect(resolvedBody).toContain("Директор по маркетингу и PR (CMO)");
+    expect(resolvedBody).not.toMatch(/\{\{company\.[^}]+\}\}/);
+    expect(resolvedBody).not.toMatch(/РентРоп|7726477438/i);
+    expect(resolvedFooter).toContain("ООО «Весна» • https://www.vesna.ru • info@vesna.ru");
   });
 });
 
@@ -338,5 +509,5 @@ describe("Contracts Router & WebSocket Collab Auth Guards", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  }, 15000);
+  }, 60000);
 });

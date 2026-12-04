@@ -1,4 +1,4 @@
-export type CandidateFieldType = "text" | "multiselect";
+export type CandidateFieldType = "text" | "select" | "multiselect";
 
 export interface CandidateCustomFieldDef {
   id: string;
@@ -9,6 +9,7 @@ export interface CandidateCustomFieldDef {
   required?: boolean;
   placeholder?: string;
   hint?: string;
+  description?: string;
 }
 
 export interface CandidateStandardFieldDef {
@@ -272,50 +273,15 @@ export const STANDARD_CANDIDATE_FIELDS: CandidateStandardFieldDef[] = [
   },
 ];
 
-export const CUSTOM_FIELD_PRESET_SUGGESTIONS: CandidateCustomFieldDef[] = [
-  {
-    id: "preset_linkedin",
-    key: "linkedin",
-    label: "Профиль LinkedIn",
-    type: "text",
-    placeholder: "https://linkedin.com/in/...",
-  },
-  {
-    id: "preset_youtube",
-    key: "youtube",
-    label: "YouTube / Видеовизитка",
-    type: "text",
-    placeholder: "Ссылка на YouTube или видеопрезентацию",
-  },
-  {
-    id: "preset_portfolio",
-    key: "portfolio",
-    label: "Портфолио / Кейсы",
-    type: "text",
-    placeholder: "Ссылка на портфолио, Behance, Google Drive или сайт",
-  },
-  {
-    id: "preset_former_employers",
-    key: "former_employers_contacts",
-    label: "Контакты бывших работодателей (рекомендации)",
-    type: "text",
-    placeholder: "ФИО, должность, телефон или Telegram рекомендателя",
-  },
-  {
-    id: "preset_relatives_contacts",
-    key: "relatives_contacts",
-    label: "Контакты близких (экстренный контакт)",
-    type: "text",
-    placeholder: "ФИО, кем приходится, телефон",
-  },
-  {
-    id: "preset_other_links",
-    key: "other_links",
-    label: "Прочие ссылки",
-    type: "text",
-    placeholder: "Ссылки на публикации, блоги, проекты",
-  },
-];
+import {
+  CUSTOM_FIELD_PRESET_SUGGESTIONS,
+  buildDefaultVacancyCustomFields,
+  buildResumeExtractionPromptSegmentWithStd,
+  buildVacancyCustomFieldsGenerationPromptSegmentWithStd,
+  buildGenerateMoreCustomFieldsPromptSegmentWithStd,
+} from "./candidateFields/promptsAndDefaults";
+
+export { CUSTOM_FIELD_PRESET_SUGGESTIONS, buildDefaultVacancyCustomFields };
 
 export function slugifyFieldKey(label: string, fallbackIdx: number = 1): string {
   const ru: Record<string, string> = {
@@ -367,6 +333,42 @@ export function normalizeMultiselectValue(val: any): string[] {
     );
   }
   return [String(val).trim()].filter(Boolean);
+}
+
+export function normalizeSelectValue(val: any, options?: string[]): string {
+  let candidate = "";
+  if (Array.isArray(val)) {
+    candidate = String(val.map((v) => String(v ?? "").trim()).find(Boolean) || "").trim();
+  } else if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return "";
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          candidate = String(parsed.map((v) => String(v ?? "").trim()).find(Boolean) || "").trim();
+        }
+      } catch {}
+    }
+    if (!candidate) {
+      candidate = trimmed.split(/[,;\n]+/).map((s) => s.trim()).find(Boolean) || trimmed;
+    }
+  } else if (val !== null && val !== undefined) {
+    candidate = String(val).trim();
+  }
+
+  if (!candidate) return "";
+  if (Array.isArray(options) && options.length > 0) {
+    const exact = options.find((o) => o.trim().toLowerCase() === candidate.toLowerCase());
+    if (exact) return exact;
+    const partial = options.find(
+      (o) =>
+        candidate.toLowerCase().includes(o.trim().toLowerCase()) ||
+        o.trim().toLowerCase().includes(candidate.toLowerCase())
+    );
+    if (partial) return partial;
+  }
+  return candidate;
 }
 
 export function formatFieldValueForDisplay(val: any): string {
@@ -425,25 +427,44 @@ export function parseVacancyCandidateFieldsConfig(raw: any): VacancyCandidateFie
     if (seenKeys.has(key)) key = `${key}_${idx + 1}`;
     seenKeys.add(key);
 
+    const rawType = String(item.type || "").toLowerCase().trim();
     const type: CandidateFieldType =
-      item.type === "multiselect" || item.type === "multichoice" || item.type === "select" || Array.isArray(item.options) && item.options.length > 0 && item.type !== "text"
+      rawType === "select" || rawType === "choice" || rawType === "single_choice" || rawType === "radio"
+        ? "select"
+        : rawType === "multiselect" ||
+          rawType === "multichoice" ||
+          (Array.isArray(item.options) && item.options.length > 0 && rawType !== "text")
         ? "multiselect"
         : "text";
 
     const options =
-      type === "multiselect"
+      type === "select" || type === "multiselect"
         ? normalizeMultiselectValue(item.options || item.choices || [])
         : undefined;
+
+    const resolvedHintRaw =
+      item.description !== undefined && item.description !== null && String(item.description).trim() !== ""
+        ? String(item.description).trim()
+        : item.hint !== undefined && item.hint !== null && String(item.hint).trim() !== ""
+        ? String(item.hint).trim()
+        : "";
+    const resolvedHint = resolvedHintRaw || undefined;
 
     customFields.push({
       id: String(item.id || `cf_${key}_${idx}`),
       key,
       label,
       type,
-      options: options && options.length > 0 ? options : type === "multiselect" ? ["Да", "Нет", "Частично"] : undefined,
+      options:
+        options && options.length > 0
+          ? options
+          : type === "select" || type === "multiselect"
+          ? ["Да", "Нет", "Частично"]
+          : undefined,
       required: Boolean(item.required),
-      placeholder: item.placeholder ? String(item.placeholder) : undefined,
-      hint: item.hint || item.description ? String(item.hint || item.description) : undefined,
+      placeholder: item.placeholder ? String(item.placeholder) : resolvedHint || undefined,
+      hint: resolvedHint,
+      description: resolvedHint,
     });
   });
 
@@ -819,6 +840,9 @@ export function mergeExtractedCandidateFields(
       if (def?.type === "multiselect") {
         const arr = normalizeMultiselectValue(v);
         if (arr.length > 0) finalCustom[k] = arr;
+      } else if (def?.type === "select") {
+        const picked = normalizeSelectValue(v, def.options);
+        if (picked) finalCustom[k] = picked;
       } else {
         const str = formatFieldValueForDisplay(v).trim();
         if (str) finalCustom[k] = str;
@@ -836,165 +860,12 @@ export function mergeExtractedCandidateFields(
 
 export const mergeCandidateFields = mergeExtractedCandidateFields;
 
-export function buildDefaultVacancyCustomFields(roleName: string = ""): CandidateCustomFieldDef[] {
-  const roleLower = String(roleName || "").toLowerCase();
-  if (roleLower.includes("продаж") || roleLower.includes("менеджер") || roleLower.includes("роп") || roleLower.includes("аккаунт")) {
-    return [
-      {
-        id: "cf_crm_systems",
-        key: "crm_systems",
-        label: "Опыт работы в CRM-системах",
-        type: "multiselect",
-        options: ["amoCRM", "Битрикс24", "RetailCRM", "1С:CRM", "HubSpot", "Мегаплан"],
-        placeholder: "Выберите CRM",
-      },
-      {
-        id: "cf_sales_segment",
-        key: "sales_segment",
-        label: "Сегмент продаж и средний чек",
-        type: "multiselect",
-        options: ["B2B", "B2C", "B2G", "Enterprise", "SMB (малый и средний бизнес)"],
-        placeholder: "Сегмент продаж",
-      },
-      {
-        id: "cf_cold_calls_exp",
-        key: "cold_calls_exp",
-        label: "Опыт холодных звонков и лидогенерации",
-        type: "multiselect",
-        options: ["Холодные звонки", "Тёплая база", "Входящие заявки", "Личные встречи", "Тендеры"],
-        placeholder: "Форматы работы с базой",
-      },
-      {
-        id: "cf_best_achievement",
-        key: "best_achievement",
-        label: "Ключевое достижение в цифрах (выполнение плана / выручка)",
-        type: "text",
-        placeholder: "Например: выполнение плана 135% 6 месяцев подряд",
-      },
-      {
-        id: "cf_former_employers_contacts",
-        key: "former_employers_contacts",
-        label: "Контакты бывших работодателей (рекомендации)",
-        type: "text",
-        placeholder: "ФИО, должность и контакт для рекомендаций",
-      },
-    ];
-  }
-  if (roleLower.includes("разработ") || roleLower.includes("it") || roleLower.includes("програм") || roleLower.includes("тестир") || roleLower.includes("аналитик")) {
-    return [
-      {
-        id: "cf_tech_stack",
-        key: "tech_stack",
-        label: "Основной стек технологий и фреймворков",
-        type: "multiselect",
-        options: ["TypeScript", "JavaScript", "React", "Node.js", "Python", "SQL / PostgreSQL", "Docker", "Git"],
-        placeholder: "Выберите технологии",
-      },
-      {
-        id: "cf_portfolio",
-        key: "portfolio",
-        label: "Портфолио / Ссылки на проекты и репозитории",
-        type: "text",
-        placeholder: "Ссылки на GitHub, Pet-проекты или продакшн-кейсы",
-      },
-      {
-        id: "cf_linkedin",
-        key: "linkedin",
-        label: "Профиль LinkedIn / Habr Career",
-        type: "text",
-        placeholder: "https://linkedin.com/in/...",
-      },
-      {
-        id: "cf_team_methodology",
-        key: "team_methodology",
-        label: "Методологии командной работы и трекеры",
-        type: "multiselect",
-        options: ["Scrum", "Kanban", "Jira", "YouTrack", "GitLab CI/CD", "Code Review"],
-        placeholder: "Методологии и инструменты",
-      },
-      {
-        id: "cf_architecture_exp",
-        key: "architecture_exp",
-        label: "Самый сложный технический проект в опыте",
-        type: "text",
-        placeholder: "Краткое описание архитектуры и вашей роли",
-      },
-    ];
-  }
-  return [
-    {
-      id: "cf_portfolio",
-      key: "portfolio",
-      label: "Портфолио / Примеры работ и кейсы",
-      type: "text",
-      placeholder: "Ссылка на портфолио или описание ключевых проектов",
-    },
-    {
-      id: "cf_prof_tools",
-      key: "prof_tools",
-      label: "Профессиональные программы и сервисы",
-      type: "multiselect",
-      options: ["Excel / Google Таблицы", "1С", "Битрикс24", "amoCRM", "Figma", "Notion", "Telegram"],
-      placeholder: "Рабочие инструменты",
-    },
-    {
-      id: "cf_key_achievements",
-      key: "key_achievements",
-      label: "Главные профессиональные достижения",
-      type: "text",
-      placeholder: "Опишите измеримые результаты на прошлых местах работы",
-    },
-    {
-      id: "cf_former_employers_contacts",
-      key: "former_employers_contacts",
-      label: "Контакты бывших работодателей (рекомендации)",
-      type: "text",
-      placeholder: "ФИО, компания, должность и телефон рекомендателя",
-    },
-    {
-      id: "cf_other_links",
-      key: "other_links",
-      label: "Дополнительные ссылки (LinkedIn, YouTube, блог)",
-      type: "text",
-      placeholder: "https://...",
-    },
-  ];
-}
-
 export function buildResumeExtractionPromptSegment(customDefs: CandidateCustomFieldDef[] = []): string {
-  const stdLines = STANDARD_CANDIDATE_FIELDS.map(
-    (f) => `- "${f.key}" (${f.label}): тип "${f.type}"${f.type === "multiselect" ? " (массив строк string[])" : " (строка string)"}`
-  ).join("\n");
-
-  const customLines =
-    customDefs.length > 0
-      ? customDefs
-          .map(
-            (c) =>
-              `- "${c.key}" (${c.label}): тип "${c.type}"${
-                c.type === "multiselect"
-                  ? ` (массив строк string[]; возможные варианты: ${(c.options || []).join(", ")})`
-                  : " (строка string)"
-              }`
-          )
-          .join("\n")
-      : "- (нет дополнительных полей)";
-
-  return `Дополнительная обязательная задача — извлечение структурированных полей кандидата из текста резюме:
-Извлеки все найденные в резюме значения для 26 стандартных полей в объект "standard_fields" и для дополнительных полей вакансии в объект "custom_fields".
-Если точных данных для какого-то поля в резюме нет, верни пустую строку "" (для типа "text") или пустой массив [] (для типа "multiselect"). Не выдумывай несуществующие контакты.
-
-Список 26 стандартных полей ("standard_fields"):
-${stdLines}
-
-Список дополнительных полей вакансии ("custom_fields"):
-${customLines}`;
+  return buildResumeExtractionPromptSegmentWithStd(STANDARD_CANDIDATE_FIELDS, customDefs);
 }
 
 export function buildVacancyCustomFieldsGenerationPromptSegment(): string {
-  const stdLabels = STANDARD_CANDIDATE_FIELDS.map((f) => `${f.label} (${f.key})`).join(", ");
-  return `Дополнительно сгенерируй поле "candidate_fields_config": объект вида {"customFields": [{"key": string, "label": string, "type": "text" | "multiselect", "options": string[], "placeholder": string}]}, содержащий ровно 5 дополнительных кастомных полей анкеты кандидата, специфичных именно для этой должности и компании (например: владение профильным ПО, ссылки на портфолио/GitHub/LinkedIn, контакты рекомендателей, отраслевая специализация, профильные сертификаты и т.д.).
-Важно: дополнительные поля НЕ должны дублировать 26 стандартных полей (${stdLabels}). Для полей с типом "multiselect" обязательно укажи массив "options" из 4-7 релевантных вариантов выбора.`;
+  return buildVacancyCustomFieldsGenerationPromptSegmentWithStd(STANDARD_CANDIDATE_FIELDS);
 }
 
 export function buildGenerateMoreCustomFieldsPromptSegment(
@@ -1004,32 +875,14 @@ export function buildGenerateMoreCustomFieldsPromptSegment(
   existingCustomFields: CandidateCustomFieldDef[] = [],
   count: number = 5
 ): string {
-  const stdLabels = STANDARD_CANDIDATE_FIELDS.map((f) => `${f.label} (${f.key})`).join(", ");
-  const existingLabels =
-    existingCustomFields.length > 0
-      ? existingCustomFields.map((f) => `${f.label} (${f.key})`).join(", ")
-      : "нет";
-
-  return `Ты — эксперт по HR-автоматизации и подбору персонала.
-Твоя задача — сгенерировать ровно ${count} НОВЫХ дополнительных полей анкеты кандидата для вакансии «${roleName || "Специалист"}»${companyName ? ` в компании «${companyName}»` : ""}.
-
-Контекст вакансии:
-${String(vacancyContext || "").slice(0, 3500)}
-
-26 стандартных полей (их запрещено повторять или перефразировать):
-${stdLabels}
-
-Уже существующие дополнительные поля в этой вакансии (их тоже запрещено повторять):
-${existingLabels}
-
-Требования:
-1. Каждое новое поле должно быть максимально полезным для оценки резюме и квалификации кандидата на должность «${roleName || "Специалист"}» (например: профильные инструменты, специфический опыт, портфолио, ссылки на проекты, рекомендации бывших руководителей, отраслевые стандарты и т.д.).
-2. Поддерживаются 2 типа полей:
-   - "text" — текстовое поле (строка)
-   - "multiselect" — поле с мультивыбором тегов (для него обязательно укажи массив "options" из 4–8 подходящих вариантов).
-3. Не используй капслок в названиях полей и вариантах ответа.
-4. Верни строго JSON без markdown-обертки:
-{"customFields": [{"key": "snake_case_key", "label": "Название поля", "type": "text" | "multiselect", "options": ["Вариант 1", "Вариант 2"], "placeholder": "Подсказка для заполнения"}]}`;
+  return buildGenerateMoreCustomFieldsPromptSegmentWithStd(
+    STANDARD_CANDIDATE_FIELDS,
+    roleName,
+    companyName,
+    vacancyContext,
+    existingCustomFields,
+    count
+  );
 }
 
 

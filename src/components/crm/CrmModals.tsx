@@ -599,6 +599,7 @@ export const CrmFilterModal: React.FC<CrmFilterModalProps> = ({
               {filteredCustomFields.map((cf) => {
                 const curVal = crmFieldFilters[cf.key] || "";
                 const isFieldActive = Boolean(curVal && curVal.trim());
+                const isSingleSelect = cf.type === "select";
 
                 return (
                   <div
@@ -614,8 +615,8 @@ export const CrmFilterModal: React.FC<CrmFilterModalProps> = ({
                         <Sparkles className="w-3 h-3 text-[#E7C768] shrink-0" />
                         <span>{cf.label}</span>
                       </label>
-                      <span className="text-[12px] text-[#fceabb]/70 shrink-0 font-mono">
-                        кастомное {cf.count ? `(${cf.count})` : ""}
+                      <span className="text-[14px] text-[#fceabb]/70 shrink-0 font-mono">
+                        {isSingleSelect ? "один из списка" : cf.type === "multiselect" ? "мультисписок" : "кастомное"} {cf.count ? `(${cf.count})` : ""}
                       </span>
                     </div>
 
@@ -643,13 +644,17 @@ export const CrmFilterModal: React.FC<CrmFilterModalProps> = ({
                     {cf.options && cf.options.length > 0 && (
                       <div className="flex flex-wrap gap-1 pt-0.5">
                         {cf.options.slice(0, 6).map((opt) => {
-                          const isSelected = curVal.toLowerCase().includes(opt.toLowerCase());
+                          const isSelected = isSingleSelect
+                            ? curVal.trim().toLowerCase() === opt.toLowerCase()
+                            : curVal.toLowerCase().includes(opt.toLowerCase());
                           return (
                             <button
                               key={opt}
                               type="button"
                               onClick={() => {
-                                if (isSelected) {
+                                if (isSingleSelect) {
+                                  handleFieldChange(cf.key, isSelected ? "" : opt);
+                                } else if (isSelected) {
                                   const parts = curVal
                                     .split(",")
                                     .map((p) => p.trim())
@@ -659,7 +664,7 @@ export const CrmFilterModal: React.FC<CrmFilterModalProps> = ({
                                   handleFieldChange(cf.key, curVal ? `${curVal}, ${opt}` : opt);
                                 }
                               }}
-                              className={`text-[12px] px-2 py-0.5 rounded-lg border transition-all ${
+                              className={`text-[14px] px-2 py-0.5 rounded-lg border transition-all ${
                                 isSelected
                                   ? "bg-[#d4af37]/20 border-[#d4af37] text-[#fceabb]"
                                   : "bg-transparent border-white/15 text-white/70 hover:border-white/35 hover:text-white"

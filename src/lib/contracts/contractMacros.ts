@@ -678,15 +678,27 @@ export function resolveContractMacrosInHtml(rawHtml: string, ctx: ContractMacroC
         const hPx = hMatch ? Math.max(12, Number(hMatch[1])) : def.heightPx;
         return buildImgHtml(mediaUrls[k].url, mediaUrls[k].alt, wPx, hPx);
       }
-      if (k in map) return map[k] || `{{${k}}}`;
+      if (k in map) {
+        if (map[k]) return map[k];
+        return k.startsWith("company.") && ctx.requisite && !ctx.useSampleFallback ? "—" : `{{${k}}}`;
+      }
       return `{{${escapeContractHtml(k)}}}`;
     }
   );
 
+  // Схлопываем возможные split-теги внутри обычных {{...}} (напр. {{<strong>company.inn</strong>}})
+  out = out.replace(/\{\{((?:(?!\}\})[\s\S]){1,120})\}\}/g, (full, inner: string) => {
+    const plain = inner.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+    return /^[a-z0-9_.]+$/i.test(plain) ? `{{${plain}}}` : full;
+  });
+
   // Затем заменяем текстовые вхождения {{key}}
   out = out.replace(/\{\{\s*([a-z0-9_.]+)\s*\}\}/gi, (_m, key: string) => {
     const k = String(key || "").trim();
-    if (k in map) return map[k] || "__________";
+    if (k in map) {
+      if (map[k]) return map[k];
+      return k.startsWith("company.") && ctx.requisite && !ctx.useSampleFallback ? "—" : "__________";
+    }
     return `{{${escapeContractHtml(k)}}}`;
   });
 
@@ -703,10 +715,10 @@ export function buildDefaultStarterContractHtml(typeKey: ContractTypeKey): strin
 <p style="text-align: justify; text-indent: 1.25cm;">1.1. Принимающая сторона обязуется не разглашать третьим лицам и не использовать в личных целях конфиденциальную информацию, полученную при взаимодействии по направлению «<span data-macro="vacancy.role_name">{{vacancy.role_name}}</span>».</p>
 <p style="text-align: justify; text-indent: 1.25cm;">1.2. Настоящее Соглашение действует в течение 3 (трёх) лет с момента подписания.</p>
 <h3><strong>2. Реквизиты и подписи сторон</strong></h3>
-<table><tbody>
+<table style="width: 100%;"><colgroup><col width="327" style="width: 50%;" /><col width="327" style="width: 50%;" /></colgroup><tbody>
 <tr>
-<td style="width: 50%; vertical-align: top;"><p><strong>Раскрывающая сторона:</strong></p><p><span data-macro="company.short_name">{{company.short_name}}</span></p><p>ИНН <span data-macro="company.inn">{{company.inn}}</span> / ОГРН <span data-macro="company.ogrn">{{company.ogrn}}</span></p><p><span data-macro="company.legal_address">{{company.legal_address}}</span></p><p><span data-macro="company.signature_img">{{company.signature_img}}</span> <span data-macro="company.seal_img">{{company.seal_img}}</span></p><p><span data-macro="company.signer_fio_short">{{company.signer_fio_short}}</span></p></td>
-<td style="width: 50%; vertical-align: top;"><p><strong>Принимающая сторона:</strong></p><p><span data-macro="candidate.fio">{{candidate.fio}}</span></p><p>Паспорт: <span data-macro="candidate.passport_series">{{candidate.passport_series}}</span> <span data-macro="candidate.passport_number">{{candidate.passport_number}}</span></p><p>Тел.: <span data-macro="candidate.phone">{{candidate.phone}}</span></p><p><span data-macro="candidate.signature_img">{{candidate.signature_img}}</span></p><p><span data-macro="candidate.fio_short">{{candidate.fio_short}}</span></p></td>
+<td colwidth="327" style="width: 50%; vertical-align: top;"><p><strong>Раскрывающая сторона:</strong></p><p><span data-macro="company.short_name">{{company.short_name}}</span></p><p>ИНН <span data-macro="company.inn">{{company.inn}}</span> / ОГРН <span data-macro="company.ogrn">{{company.ogrn}}</span></p><p><span data-macro="company.legal_address">{{company.legal_address}}</span></p><p><span data-macro="company.signature_img">{{company.signature_img}}</span> <span data-macro="company.seal_img">{{company.seal_img}}</span></p><p><span data-macro="company.signer_fio_short">{{company.signer_fio_short}}</span></p></td>
+<td colwidth="327" style="width: 50%; vertical-align: top;"><p><strong>Принимающая сторона:</strong></p><p><span data-macro="candidate.fio">{{candidate.fio}}</span></p><p>Паспорт: <span data-macro="candidate.passport_series">{{candidate.passport_series}}</span> <span data-macro="candidate.passport_number">{{candidate.passport_number}}</span></p><p>Тел.: <span data-macro="candidate.phone">{{candidate.phone}}</span></p><p><span data-macro="candidate.signature_img">{{candidate.signature_img}}</span></p><p><span data-macro="candidate.fio_short">{{candidate.fio_short}}</span></p></td>
 </tr>
 </tbody></table>`.trim();
   }
@@ -720,9 +732,9 @@ export function buildDefaultStarterContractHtml(typeKey: ContractTypeKey): strin
 
   return `
 <h2 style="text-align: center;"><strong>ДОГОВОР ОКАЗАНИЯ УСЛУГ № <span data-macro="contract.number">{{contract.number}}</span></strong></h2>
-<table style="width: 100%; border: none;"><tbody><tr>
-<td style="border: none;"><strong><span data-macro="contract.city">{{contract.city}}</span></strong></td>
-<td style="border: none; text-align: right;"><strong><span data-macro="contract.date">{{contract.date}}</span></strong></td>
+<table style="width: 100%; border: none;"><colgroup><col width="327" style="width: 50%;" /><col width="327" style="width: 50%;" /></colgroup><tbody><tr>
+<td colwidth="327" style="border: none;"><strong><span data-macro="contract.city">{{contract.city}}</span></strong></td>
+<td colwidth="327" style="border: none; text-align: right;"><strong><span data-macro="contract.date">{{contract.date}}</span></strong></td>
 </tr></tbody></table>
 <p style="text-align: justify; text-indent: 1.25cm;"><span data-macro="company.full_name">{{company.full_name}}</span>, именуемое в дальнейшем «Заказчик», в лице <span data-macro="company.signer_position_genitive">{{company.signer_position_genitive}}</span> <span data-macro="company.signer_fio_genitive">{{company.signer_fio_genitive}}</span>, действующего на основании <span data-macro="company.acting_basis">{{company.acting_basis}}</span>, с одной стороны, и <span data-macro="candidate.fio">{{candidate.fio}}</span> (${roleClause}, ИНН <span data-macro="candidate.inn">{{candidate.inn}}</span>), именуемый(ая) в дальнейшем «Исполнитель», с другой стороны, заключили настоящий Договор о нижеследующем:</p>
 <h3><strong>1. Предмет договора</strong></h3>
@@ -731,9 +743,9 @@ export function buildDefaultStarterContractHtml(typeKey: ContractTypeKey): strin
 <h3><strong>2. Стоимость услуг и порядок расчётов</strong></h3>
 <p style="text-align: justify; text-indent: 1.25cm;">2.1. Оплата услуг Исполнителя производится в рублях РФ по банковским реквизитам Исполнителя (<span data-macro="vacancy.salary_terms">{{vacancy.salary_terms}}</span>).</p>
 <h3><strong>3. Реквизиты и подписи сторон</strong></h3>
-<table><tbody>
+<table style="width: 100%;"><colgroup><col width="327" style="width: 50%;" /><col width="327" style="width: 50%;" /></colgroup><tbody>
 <tr>
-<td style="width: 50%; vertical-align: top;">
+<td colwidth="327" style="width: 50%; vertical-align: top;">
 <p><strong>Заказчик:</strong></p>
 <p><span data-macro="company.short_name">{{company.short_name}}</span></p>
 <p>ИНН <span data-macro="company.inn">{{company.inn}}</span> / КПП <span data-macro="company.kpp">{{company.kpp}}</span></p>
@@ -743,7 +755,7 @@ export function buildDefaultStarterContractHtml(typeKey: ContractTypeKey): strin
 <p><span data-macro="company.signature_img">{{company.signature_img}}</span> <span data-macro="company.seal_img">{{company.seal_img}}</span></p>
 <p><span data-macro="company.signer_position">{{company.signer_position}}</span> / <span data-macro="company.signer_fio_short">{{company.signer_fio_short}}</span> /</p>
 </td>
-<td style="width: 50%; vertical-align: top;">
+<td colwidth="327" style="width: 50%; vertical-align: top;">
 <p><strong>Исполнитель:</strong></p>
 <p><span data-macro="candidate.fio">{{candidate.fio}}</span></p>
 <p>Паспорт: <span data-macro="candidate.passport_series">{{candidate.passport_series}}</span> № <span data-macro="candidate.passport_number">{{candidate.passport_number}}</span></p>
@@ -767,16 +779,16 @@ export function buildSidesRequisitesTableHtml(borderless = false): string {
   const tdStyle = borderless
     ? `width: 50%; vertical-align: top; border: none;`
     : `width: 50%; vertical-align: top;`;
-  const tableAttr = borderless ? ` style="width: 100%; border: none;"` : ` style="width: 100%;"`;
-  return `<table${tableAttr}><tbody><tr>
-<td style="${tdStyle}"><p><strong>Заказчик:</strong></p><p><span data-macro="company.short_name">{{company.short_name}}</span></p><p>ИНН <span data-macro="company.inn">{{company.inn}}</span> / КПП <span data-macro="company.kpp">{{company.kpp}}</span></p><p>ОГРН <span data-macro="company.ogrn">{{company.ogrn}}</span></p><p>Адрес: <span data-macro="company.legal_address">{{company.legal_address}}</span></p><p><span data-macro="company.bank_details">{{company.bank_details}}</span></p></td>
-<td style="${tdStyle}"><p><strong>Исполнитель:</strong></p><p><span data-macro="candidate.fio">{{candidate.fio}}</span></p><p>Паспорт: <span data-macro="candidate.passport_series">{{candidate.passport_series}}</span> № <span data-macro="candidate.passport_number">{{candidate.passport_number}}</span></p><p>Выдан: <span data-macro="candidate.passport_issued_by">{{candidate.passport_issued_by}}</span></p><p>Адрес: <span data-macro="candidate.reg_address">{{candidate.reg_address}}</span></p><p>ИНН: <span data-macro="candidate.inn">{{candidate.inn}}</span></p><p>Счёт: <span data-macro="candidate.checking_account">{{candidate.checking_account}}</span></p></td>
+  const tableAttr = borderless ? ` data-borderless="true" style="width: 100%; border: none;"` : ` style="width: 100%;"`;
+  return `<table${tableAttr}><colgroup><col width="327" style="width: 50%;" /><col width="327" style="width: 50%;" /></colgroup><tbody><tr>
+<td colwidth="327" style="${tdStyle}"><p><strong>Заказчик:</strong></p><p><span data-macro="company.short_name">{{company.short_name}}</span></p><p>ИНН <span data-macro="company.inn">{{company.inn}}</span> / КПП <span data-macro="company.kpp">{{company.kpp}}</span></p><p>ОГРН <span data-macro="company.ogrn">{{company.ogrn}}</span></p><p>Адрес: <span data-macro="company.legal_address">{{company.legal_address}}</span></p><p><span data-macro="company.bank_details">{{company.bank_details}}</span></p></td>
+<td colwidth="327" style="${tdStyle}"><p><strong>Исполнитель:</strong></p><p><span data-macro="candidate.fio">{{candidate.fio}}</span></p><p>Паспорт: <span data-macro="candidate.passport_series">{{candidate.passport_series}}</span> № <span data-macro="candidate.passport_number">{{candidate.passport_number}}</span></p><p>Выдан: <span data-macro="candidate.passport_issued_by">{{candidate.passport_issued_by}}</span></p><p>Адрес: <span data-macro="candidate.reg_address">{{candidate.reg_address}}</span></p><p>ИНН: <span data-macro="candidate.inn">{{candidate.inn}}</span></p><p>Счёт: <span data-macro="candidate.checking_account">{{candidate.checking_account}}</span></p></td>
 </tr></tbody></table>`;
 }
 
 export function buildSignaturesBlockHtml(): string {
-  return `<table style="width: 100%; border: none;"><tbody><tr>
-<td style="width: 50%; vertical-align: top; border: none;"><p><strong>От Заказчика:</strong></p><p><span data-macro="company.signature_img">{{company.signature_img}}</span> <span data-macro="company.seal_img">{{company.seal_img}}</span></p><p><span data-macro="company.signer_position">{{company.signer_position}}</span> / <span data-macro="company.signer_fio_short">{{company.signer_fio_short}}</span> /</p></td>
-<td style="width: 50%; vertical-align: top; border: none;"><p><strong>От Исполнителя:</strong></p><p><span data-macro="candidate.signature_img">{{candidate.signature_img}}</span></p><p>/ <span data-macro="candidate.fio_short">{{candidate.fio_short}}</span> /</p></td>
+  return `<table data-borderless="true" style="width: 100%; border: none;"><colgroup><col width="327" style="width: 50%;" /><col width="327" style="width: 50%;" /></colgroup><tbody><tr>
+<td colwidth="327" style="width: 50%; vertical-align: top; border: none;"><p><strong>От Заказчика:</strong></p><p><span data-macro="company.signature_img">{{company.signature_img}}</span> <span data-macro="company.seal_img">{{company.seal_img}}</span></p><p><span data-macro="company.signer_position">{{company.signer_position}}</span> / <span data-macro="company.signer_fio_short">{{company.signer_fio_short}}</span> /</p></td>
+<td colwidth="327" style="width: 50%; vertical-align: top; border: none;"><p><strong>От Исполнителя:</strong></p><p><span data-macro="candidate.signature_img">{{candidate.signature_img}}</span></p><p>/ <span data-macro="candidate.fio_short">{{candidate.fio_short}}</span> /</p></td>
 </tr></tbody></table>`;
 }

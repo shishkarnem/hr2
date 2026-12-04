@@ -9,6 +9,7 @@ import {
   Check,
   Edit3,
   ListChecks,
+  CircleDot,
   Type,
   Layers,
   RefreshCw,
@@ -188,12 +189,13 @@ export const CandidateFieldsModal: React.FC<CandidateFieldsModalProps> = ({
         : slugifyKey(cleanLabel);
 
     const parsedOpts =
-      fieldType === "multiselect"
+      fieldType === "select" || fieldType === "multiselect"
         ? parseMultiselectArray(fieldOptionsInput).length > 0
           ? parseMultiselectArray(fieldOptionsInput)
           : ["Да", "Нет", "Частично"]
         : undefined;
 
+    const cleanHint = fieldDescription.trim() || undefined;
     const newDef: CustomCandidateFieldDef = {
       id:
         editingIndex !== null && customFields[editingIndex]
@@ -203,8 +205,9 @@ export const CandidateFieldsModal: React.FC<CandidateFieldsModalProps> = ({
       label: cleanLabel,
       type: fieldType,
       options: parsedOpts,
-      description: fieldDescription.trim() || undefined,
-      placeholder: fieldDescription.trim() || cleanLabel,
+      description: cleanHint,
+      hint: cleanHint,
+      placeholder: cleanHint || cleanLabel,
     };
 
     if (editingIndex !== null) {
@@ -231,7 +234,7 @@ export const CandidateFieldsModal: React.FC<CandidateFieldsModalProps> = ({
     setFieldLabel(f.label);
     setFieldType(f.type);
     setFieldOptionsInput(Array.isArray(f.options) ? f.options.join(", ") : "");
-    setFieldDescription(f.description || "");
+    setFieldDescription(f.description || f.hint || "");
     setGenError(null);
   };
 
@@ -269,9 +272,15 @@ export const CandidateFieldsModal: React.FC<CandidateFieldsModalProps> = ({
       if (!res.ok) {
         throw new Error(data?.error || "Не удалось сгенерировать поля");
       }
-      if (Array.isArray(data?.customFields)) {
-        onChangeCustomFields(data.customFields);
-        const addedCount = Array.isArray(data.generatedFields) ? data.generatedFields.length : 5;
+      const nextList =
+        (Array.isArray(data?.customFields) && data.customFields) ||
+        (Array.isArray(data?.custom_fields) && data.custom_fields) ||
+        (Array.isArray(data?.candidate_fields_config?.customFields) && data.candidate_fields_config.customFields) ||
+        null;
+      if (nextList) {
+        onChangeCustomFields(parseVacancyCustomFieldsConfig({ customFields: nextList }).customFields);
+        const addedRaw = data?.generatedFields || data?.added_fields;
+        const addedCount = Array.isArray(addedRaw) ? addedRaw.length : 5;
         setGenSuccess(
           mode === "append"
             ? `ИИ успешно добавил +${addedCount} новых уникальных полей под вакансию.`
@@ -503,11 +512,11 @@ export const CandidateFieldsModal: React.FC<CandidateFieldsModalProps> = ({
                     <label className="block text-[14px] text-white/90 mb-1.5 font-medium">
                       Тип поля
                     </label>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <button
                         type="button"
                         onClick={() => setFieldType("text")}
-                        className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-[14px] transition-all ${
+                        className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-[14px] transition-all cursor-pointer ${
                           fieldType === "text"
                             ? "border-[#d4af37] text-[#fceabb] font-semibold backdrop-blur-xl"
                             : "border-white/15 text-white/80 hover:border-white/35 backdrop-blur-md"
@@ -518,8 +527,20 @@ export const CandidateFieldsModal: React.FC<CandidateFieldsModalProps> = ({
                       </button>
                       <button
                         type="button"
+                        onClick={() => setFieldType("select")}
+                        className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-[14px] transition-all cursor-pointer ${
+                          fieldType === "select"
+                            ? "border-[#d4af37] text-[#fceabb] font-semibold backdrop-blur-xl"
+                            : "border-white/15 text-white/80 hover:border-white/35 backdrop-blur-md"
+                        }`}
+                      >
+                        <CircleDot className="w-4 h-4 shrink-0" />
+                        <span>Один из списка</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setFieldType("multiselect")}
-                        className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-[14px] transition-all ${
+                        className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-[14px] transition-all cursor-pointer ${
                           fieldType === "multiselect"
                             ? "border-[#d4af37] text-[#fceabb] font-semibold backdrop-blur-xl"
                             : "border-white/15 text-white/80 hover:border-white/35 backdrop-blur-md"
@@ -532,16 +553,22 @@ export const CandidateFieldsModal: React.FC<CandidateFieldsModalProps> = ({
                   </div>
                 </div>
 
-                {fieldType === "multiselect" && (
+                {(fieldType === "select" || fieldType === "multiselect") && (
                   <div>
                     <label className="block text-[14px] text-white/90 mb-1.5 font-medium">
-                      Варианты для мультивыбора и фильтрации (через запятую)
+                      {fieldType === "select"
+                        ? "Варианты для выбора одного значения и фильтрации (через запятую)"
+                        : "Варианты для мультивыбора и фильтрации (через запятую)"}
                     </label>
                     <input
                       type="text"
                       value={fieldOptionsInput}
                       onChange={(e) => setFieldOptionsInput(e.target.value)}
-                      placeholder="Например: amoCRM, Bitrix24, RetailCRM, HubSpot, МойСклад"
+                      placeholder={
+                        fieldType === "select"
+                          ? "Например: Junior, Middle, Senior, Team Lead"
+                          : "Например: amoCRM, Bitrix24, RetailCRM, HubSpot, МойСклад"
+                      }
                       className="w-full px-3.5 py-2.5 rounded-xl border border-white/20 bg-transparent backdrop-blur-md text-white placeholder-white/45 text-[14px] focus:outline-none focus:border-[#d4af37]"
                     />
                   </div>
@@ -597,29 +624,35 @@ export const CandidateFieldsModal: React.FC<CandidateFieldsModalProps> = ({
                               {field.label}
                             </span>
                             <span className="px-2.5 py-0.5 rounded-lg border border-[#d4af37]/40 text-[#fceabb] text-[14px]">
-                              {field.type === "multiselect" ? "Мультисписок" : "Текст"}
+                              {field.type === "multiselect"
+                                ? "Мультисписок"
+                                : field.type === "select"
+                                ? "Один из списка"
+                                : "Текст"}
                             </span>
                             <span className="text-white/55 text-[14px]">
                               ключ: {field.key}
                             </span>
                           </div>
-                          {field.description && (
+                          {(field.description || field.hint) && (
                             <p className="text-[14px] text-white/75 break-words">
-                              {field.description}
+                              {field.description || field.hint}
                             </p>
                           )}
-                          {field.type === "multiselect" && Array.isArray(field.options) && field.options.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 pt-1">
-                              {field.options.map((opt, oIdx) => (
-                                <span
-                                  key={oIdx}
-                                  className="px-2.5 py-0.5 rounded-lg border border-white/20 text-white/90 text-[14px] break-words"
-                                >
-                                  {opt}
-                                </span>
-                              ))}
-                            </div>
-                          )}
+                          {(field.type === "select" || field.type === "multiselect") &&
+                            Array.isArray(field.options) &&
+                            field.options.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 pt-1">
+                                {field.options.map((opt, oIdx) => (
+                                  <span
+                                    key={oIdx}
+                                    className="px-2.5 py-0.5 rounded-lg border border-white/20 text-white/90 text-[14px] break-words"
+                                  >
+                                    {opt}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
@@ -672,10 +705,14 @@ export const CandidateFieldsModal: React.FC<CandidateFieldsModalProps> = ({
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-semibold text-white text-[14px] break-words">{f.label}</span>
                             <span className="px-2 py-0.5 rounded-lg border border-[#d4af37]/40 text-[#fceabb] text-[14px] shrink-0">
-                              {f.type === "multiselect" ? "Мультисписок" : "Текст"}
+                              {f.type === "multiselect"
+                                ? "Мультисписок"
+                                : f.type === "select"
+                                ? "Один из списка"
+                                : "Текст"}
                             </span>
                           </div>
-                          {f.type === "multiselect" && f.options && (
+                          {(f.type === "select" || f.type === "multiselect") && f.options && (
                             <p className="text-[14px] text-white/70 break-words">
                               Варианты: {f.options.join(", ")}
                             </p>

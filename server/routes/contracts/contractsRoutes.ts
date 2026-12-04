@@ -38,6 +38,10 @@ async function resolveAuthenticatedCandidate(req: Request): Promise<any | null> 
     .replace(/^cand/i, "")
     .trim();
 
+  if (!candToken && !rawCandId) {
+    return null;
+  }
+
   const db = await getProTalkDB();
 
   if (candToken && candidateSessions[candToken]) {
@@ -329,11 +333,11 @@ contractsRouter.get("/candidate/contracts/available", async (req: Request, res: 
 // 8. Кандидат: подписание выбранного договора на этапе «Сертификат готов»
 contractsRouter.post("/candidate/contracts/sign", async (req: Request, res: Response) => {
   try {
-    await ensureContractsSchema();
     const cand = await resolveAuthenticatedCandidate(req);
     if (!cand) {
       return res.status(401).json({ error: "Требуется авторизация кандидата" });
     }
+    await ensureContractsSchema();
 
     const { template_id, filled_fields, candidate_signature_url, pdf_url, rendered_html } = req.body || {};
     if (!template_id) {

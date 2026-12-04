@@ -36,7 +36,7 @@ interface CrmConstructorModalProps {
   onSetAllTableCols: (visible: boolean) => void;
   tablePageSize: number | "all";
   onChangePageSize: (size: number | "all") => void;
-  customVacancyFields?: Array<{ key: string; label: string }>;
+  customVacancyFields?: Array<{ key: string; label: string; type?: string }>;
 }
 
 export default function CrmConstructorModal({
@@ -82,7 +82,7 @@ export default function CrmConstructorModal({
   const standardCardFieldDefs = STANDARD_CANDIDATE_FIELDS.map((f) => ({
     key: `std_${f.key}`,
     label: f.label,
-    desc: `Поле анкеты (${f.type === "multiselect" ? "мультисписок" : "текст"})`,
+    desc: `Поле анкеты (${f.type === "multiselect" ? "мультисписок" : f.type === "select" ? "один из списка" : "текст"})`,
     category: "standard" as const,
   }));
 
@@ -90,7 +90,7 @@ export default function CrmConstructorModal({
   const customCardFieldDefs = customVacancyFields.map((cf) => ({
     key: cf.key.startsWith("custom_") ? cf.key : `custom_${cf.key}`,
     label: cf.label,
-    desc: "Кастомное поле вакансии",
+    desc: `Кастомное поле вакансии (${cf.type === "multiselect" ? "мультисписок" : cf.type === "select" ? "один из списка" : "текст"})`,
     category: "custom" as const,
   }));
 

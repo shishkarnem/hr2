@@ -1774,7 +1774,7 @@ export default function TrainingWizard({
               }`}
             >
               <FileQuestion className="w-4 h-4 shrink-0 text-[#E7C768]" />
-              <span className="break-words whitespace-normal text-wrap">Аттестация — тест ({test.questions.length})</span>
+              <span className="break-words whitespace-normal text-wrap">Аттестация — тест ({test.questions.length} / {MAX_QUESTIONS})</span>
             </button>
 
             <button
@@ -2617,7 +2617,7 @@ export default function TrainingWizard({
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <div className="text-base font-bold bg-gradient-to-r from-[#F4EE8E] via-[#E7C768] to-[#D99E41] bg-clip-text text-transparent flex items-center gap-2">
                   <FileQuestion className="w-5 h-5 text-[#E7C768]" />
-                  Тест по этапу ({test.questions.length} / {MAX_QUESTIONS} вопросов, проходной {test.pass_score} / {test.total_score || 100})
+                  Тест по этапу (создано {test.questions.length} из {MAX_QUESTIONS} вопросов, проходной {test.pass_score} / {test.total_score || 100})
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <button

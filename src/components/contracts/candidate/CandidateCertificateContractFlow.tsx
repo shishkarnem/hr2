@@ -125,9 +125,8 @@ export default function CandidateCertificateContractFlow({
     }));
   }, [candidate]);
 
-  const previewHtml = useMemo(() => {
-    if (!activeTemplate) return "";
-    return resolveContractMacrosInHtml(activeTemplate.content_html, {
+  const macroCtx = useMemo(
+    () => ({
       requisite: activeRequisite,
       company: resolvedCompany || companyData,
       candidate,
@@ -136,8 +135,24 @@ export default function CandidateCertificateContractFlow({
       contractNumber: "Проект",
       candidateSignatureUrl: signatureUrl,
       useSampleFallback: false,
-    });
-  }, [activeTemplate, activeRequisite, resolvedCompany, companyData, candidate, fields, vacancy, signatureUrl]);
+    }),
+    [activeRequisite, resolvedCompany, companyData, candidate, fields, vacancy, signatureUrl]
+  );
+
+  const previewHtml = useMemo(() => {
+    if (!activeTemplate) return "";
+    return resolveContractMacrosInHtml(activeTemplate.content_html, macroCtx);
+  }, [activeTemplate, macroCtx]);
+
+  const resolvedHeaderHtml = useMemo(() => {
+    if (!activeTemplate?.header_html) return "";
+    return resolveContractMacrosInHtml(activeTemplate.header_html, macroCtx);
+  }, [activeTemplate, macroCtx]);
+
+  const resolvedFooterHtml = useMemo(() => {
+    if (!activeTemplate?.footer_html) return "";
+    return resolveContractMacrosInHtml(activeTemplate.footer_html, macroCtx);
+  }, [activeTemplate, macroCtx]);
 
   const handleSignContract = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -169,8 +184,8 @@ export default function CandidateCertificateContractFlow({
       const uploadedPdf = await generateAndUploadContractPdf({
         title: activeTemplate.title,
         bodyHtml: previewHtml,
-        headerHtml: activeTemplate.header_html,
-        footerHtml: activeTemplate.footer_html,
+        headerHtml: resolvedHeaderHtml,
+        footerHtml: resolvedFooterHtml,
         pageSettings,
         filename: `${activeTemplate.title}_${fields.fio || "Договор"}`,
         ownerId: String(candidate?.id || candidate?.publicId || ""),

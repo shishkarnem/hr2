@@ -278,8 +278,13 @@ export const VacancyEditor: React.FC<VacancyEditorProps> = ({
         }),
       });
       const data = await res.json();
-      if (res.ok && Array.isArray(data?.customFields)) {
-        handleUpdateCustomFields(data.customFields);
+      const nextList =
+        (Array.isArray(data?.customFields) && data.customFields) ||
+        (Array.isArray(data?.custom_fields) && data.custom_fields) ||
+        (Array.isArray(data?.candidate_fields_config?.customFields) && data.candidate_fields_config.customFields) ||
+        null;
+      if (res.ok && nextList) {
+        handleUpdateCustomFields(parseVacancyCustomFieldsConfig({ customFields: nextList }).customFields);
       }
     } catch (e) {
       console.warn("Quick +5 custom fields generation error:", e);
@@ -348,12 +353,14 @@ export const VacancyEditor: React.FC<VacancyEditorProps> = ({
               title={
                 sf.type === "multiselect" && sf.options
                   ? `Стандартное поле (мультисписок): ${sf.options.join(", ")}`
+                  : sf.type === "select" && sf.options
+                  ? `Стандартное поле (один из списка): ${sf.options.join(", ")}`
                   : "Стандартное текстовое поле"
               }
             >
               <span className="font-medium text-white">{sf.label}</span>
               <span className="text-white/65">
-                ({sf.type === "multiselect" ? "мультисписок" : "текст"})
+                ({sf.type === "multiselect" ? "мультисписок" : sf.type === "select" ? "один из списка" : "текст"})
               </span>
             </span>
           ))}
@@ -365,13 +372,15 @@ export const VacancyEditor: React.FC<VacancyEditorProps> = ({
               title={
                 cf.type === "multiselect" && cf.options
                   ? `Кастомное поле (мультисписок): ${cf.options.join(", ")}`
+                  : cf.type === "select" && cf.options
+                  ? `Кастомное поле (один из списка): ${cf.options.join(", ")}`
                   : "Кастомное текстовое поле"
               }
             >
               <Sparkles className="h-3.5 w-3.5 text-[#E7C768] shrink-0" />
               <span className="font-semibold text-[#fceabb]">{cf.label}</span>
               <span className="text-white/75">
-                ({cf.type === "multiselect" ? "мультисписок" : "текст"})
+                ({cf.type === "multiselect" ? "мультисписок" : cf.type === "select" ? "один из списка" : "текст"})
               </span>
             </span>
           ))}

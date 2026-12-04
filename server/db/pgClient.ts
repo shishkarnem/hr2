@@ -10,6 +10,29 @@ const DATABASE_NAME = process.env.PROTALK_DATABASE || "hr3";
 let columnTypesCache: Record<string, Record<string, string>> | null = null;
 let columnTypesLoadingPromise: Promise<Record<string, Record<string, string>>> | null = null;
 
+export function isTransientPgNetworkError(err: any): boolean {
+  if (!err) return false;
+  if (err.isTransientNetworkError) return true;
+  const msg = String(err?.message || err || "").toLowerCase();
+  const causeMsg = String(err?.cause?.message || err?.cause?.code || "").toLowerCase();
+  const combined = `${msg} ${causeMsg}`;
+  return (
+    err?.name === "AbortError" ||
+    combined.includes("fetch failed") ||
+    combined.includes("aborted due to timeout") ||
+    combined.includes("query timeout") ||
+    combined.includes("etimedout") ||
+    combined.includes("econnreset") ||
+    combined.includes("econnrefused") ||
+    combined.includes("enotfound") ||
+    combined.includes("eai_again") ||
+    combined.includes("socket hang up") ||
+    combined.includes("http 502") ||
+    combined.includes("http 503") ||
+    combined.includes("http 504")
+  );
+}
+
 export async function getPgColumnTypes(forceRefresh = false): Promise<Record<string, Record<string, string>>> {
   if (columnTypesCache && !forceRefresh) return columnTypesCache;
   if (columnTypesLoadingPromise && !forceRefresh) return columnTypesLoadingPromise;
@@ -25,8 +48,10 @@ export async function getPgColumnTypes(forceRefresh = false): Promise<Record<str
       }
       columnTypesCache = map;
       return map;
-    } catch (err) {
-      console.warn("[PgClient] Failed loading column types cache:", err);
+    } catch (err: any) {
+      if (!isTransientPgNetworkError(err)) {
+        console.warn("[PgClient] Failed loading column types cache:", err?.message || err);
+      }
       return columnTypesCache || {};
     } finally {
       columnTypesLoadingPromise = null;
@@ -70,14 +95,13 @@ export async function getPgTableMeta(tableName: string): Promise<{
 
 export async function queryPgRaw(sql: string, params: any[] = []): Promise<{ rows: any[]; rowCount: number }> {
   let attempts = 0;
-  const maxAttempts = 2;
+  const maxAttempts = 3;
 
   while (attempts < maxAttempts) {
     attempts++;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 30000);
-
       const res = await fetch(PROTALK_PROXY_URL, {
         method: "POST",
         signal: controller.signal,
@@ -97,12 +121,16 @@ export async function queryPgRaw(sql: string, params: any[] = []): Promise<{ row
 
       if (!res.ok) {
         const text = await res.text();
-        throw new Error(`[PgClient] HTTP ${res.status}: ${text.slice(0, 300)}`);
+        const httpErr: any = new Error(`[PgClient] HTTP ${res.status}: ${text.slice(0, 300)}`);
+        if (res.status >= 500) httpErr.isTransientNetworkError = true;
+        throw httpErr;
       }
 
       const json = await res.json();
       if (json.error) {
-        throw new Error(`[PgClient] Error in query "${sql.substring(0, 90)}...": ${json.error}`);
+        const sqlErr: any = new Error(`[PgClient] Error in query "${sql.substring(0, 90)}...": ${json.error}`);
+        sqlErr.isSqlError = true;
+        throw sqlErr;
       }
 
       return {
@@ -110,10 +138,18 @@ export async function queryPgRaw(sql: string, params: any[] = []): Promise<{ row
         rowCount: json.rowCount != null ? json.rowCount : (json.rows ? json.rows.length : 0),
       };
     } catch (err: any) {
-      if (attempts >= maxAttempts) {
+      clearTimeout(timeoutId);
+      if (err?.isSqlError || attempts >= maxAttempts) {
+        if (isTransientPgNetworkError(err)) {
+          const detail = err?.cause?.code || err?.cause?.message || err?.message || "timeout";
+          const wrapped: any = new Error(`[PgClient] Временная недоступность внешней БД (${detail})`);
+          wrapped.isTransientNetworkError = true;
+          wrapped.cause = err;
+          throw wrapped;
+        }
         throw err;
       }
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, attempts === 1 ? 300 : 900));
     }
   }
 
